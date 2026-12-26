@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>FFVI Co-op</title>
+<style>
+:root { color-scheme: dark; --bg:#10131f; --panel:#1a1f33; --line:#323a5c; --text:#e9ecf8; --dim:#9aa3c4; --go:#5b7cfa; --bad:#ff8f8f; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, sans-serif; }
+main { max-width:760px; margin:0 auto; padding:28px 20px 60px; }
+h1 { font-size:22px; margin:0 0 18px; }
+h2 { font-size:16px; margin:0 0 12px; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+label { display:block; color:var(--dim); font-size:13px; }
+input, select { width:100%; margin-top:4px; padding:8px 10px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; }
+input[type=checkbox], input[type=radio] { width:auto; margin:0 8px 0 0; accent-color:var(--go); }
+label.check { color:var(--text); font-size:15px; margin:8px 0; }
+button { padding:8px 14px; background:transparent; color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; cursor:pointer; }
+button:hover { border-color:var(--dim); }
+button:disabled { opacity:.45; cursor:default; }
+button.main { background:var(--go); border-color:var(--go); color:#fff; font-weight:600; }
+#play { width:100%; padding:13px; font-size:17px; }
+.row { display:flex; gap:10px; align-items:end; margin-bottom:10px; }
+.row > label { flex:1; min-width:0; }
+.row > label.wide { flex:2; }
+.note { color:var(--dim); font-size:13px; margin:8px 0 0; }
+.player { border-top:1px solid var(--line); padding-top:12px; }
+.player:first-child { border:0; padding:0; }
+#message { color:var(--bad); min-height:1.5em; margin:0 0 10px; }
+:focus-visible { outline:2px solid var(--go); outline-offset:2px; }
+[hidden] { display:none !important; }
+@media (max-width:560px) { .row { flex-wrap:wrap; } .row > label { flex-basis:45%; } }
+</style>
+<main>
+<h1>FFVI Co-op</h1>
+<p id="message" role="alert"></p>
+
+<section>
+  <h2>Game</h2>
+  <div class="row"><label class="wide">Folder<input id="game" spellcheck="false"></label><button id="find">Find in Steam</button></div>
+  <div class="row"><span id="modstate" style="flex:1"></span><button id="install" class="main"></button><button id="remove">Remove mod</button></div>
+  <details id="advanced"><summary class="note">Proton options</summary>
+    <div class="row" style="margin-top:10px"><label>Prefix (empty: Steam's)<input id="prefix" spellcheck="false"></label><label>Proton (empty: the one Steam uses)<input id="proton" spellcheck="false"></label></div>
+  </details>
+</section>
+
+<section id="mode">
+  <h2>Who hosts</h2>
+  <label class="check"><input type="radio" name="join" value="false">Host here. The save on this computer is the one everybody plays</label>
+  <label class="check"><input type="radio" name="join" value="true">Join someone else's game</label>
+  <div id="hosting">
+    <label class="check"><input type="checkbox" id="online">Let other computers join</label>
+    <div id="open" class="row"><label>Port<input id="port" inputmode="numeric"></label><label class="wide">Password<input id="password" autocomplete="off"></label></div>
+    <p id="how" class="note"></p>
+  </div>
+  <div id="joining" class="row"><label class="wide">Host's address<input id="address" placeholder="192.168.1.20:7994" spellcheck="false"></label><label>Password<input id="password2" autocomplete="off"></label></div>
+</section>
+
+<section>
+  <h2>Players on this computer</h2>
+  <div id="players"></div>
+  <div class="row" style="margin:12px 0 0"><button id="add">Add player</button></div>
+  <label class="check"><input type="checkbox" id="stacked">Two on one monitor: one above the other</label>
+  <p class="note">Monitor 1 is your main one; the rest count from left to right. Each player's place and gear is kept under their name.</p>
+</section>
+
+<button id="play" class="main"></button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state, players = [], loaded = false, timer;
+const pads = [["0", "Press a button"], ["-1", "Keyboard"], ["1", "Controller 1"], ["2", "Controller 2"], ["3", "Controller 3"], ["4", "Controller 4"]];
+const monitors = [["0", "Any monitor"], ["1", "Monitor 1"], ["2", "Monitor 2"], ["3", "Monitor 3"], ["4", "Monitor 4"]];
+
+async function call(what, data) {
+  try {
+    const r = await fetch(what, data && { method: "POST", body: new URLSearchParams(data) });
+    show(await r.json());
+  } catch { $("message").textContent = "The launcher has closed. Start it again to continue."; }
+}
+
+function settings() {
+  const s = { players: players.length, join: document.querySelector("[name=join]:checked").value };
+  for (const k of ["game", "prefix", "proton", "address", "port"]) s[k] = $(k).value;
+  for (const k of ["online", "stacked"]) s[k] = $(k).checked;
+  s.password = (s.join === "true" ? $("password2") : $("password")).value;
+  players.forEach((p, i) => { s["name" + i] = p.name; s["monitor" + i] = p.monitor; s["pad" + i] = p.pad; });
+  return s;
+}
+const save = () => { clearTimeout(timer); timer = null; return call("save", settings()); };
+const later = () => { clearTimeout(timer); timer = setTimeout(save, 400); };
+
+function field(row, title, make, wide) {
+  const l = document.createElement("label");
+  if (wide) l.className = "wide";
+  l.append(title, make);
+  row.append(l);
+  return make;
+}
+function choice(options, value) {
+  const s = document.createElement("select");
+  for (const [v, t] of options) s.add(new Option(t, v));
+  s.value = value;
+  return s;
+}
+function button(text, click) {
+  const b = document.createElement("button");
+  b.textContent = text; b.onclick = click;
+  return b;
+}
+
+let drawn = "";
+function drawPlayers() {
+  // Redraw only on a real change, so typing and open menus aren't interrupted.
+  const now = JSON.stringify(state.active ? state.running : ["edit", players.length]);
+  if (now === drawn) return;
+  drawn = now;
+  const box = $("players");
+  box.textContent = "";
+  const list = state.active ? state.running : players;
+  list.forEach((p, i) => {
+    const row = document.createElement("div");
+    row.className = "row player";
+    if (state.active) {
+      const t = document.createElement("span");
+      t.style.flex = 2;
+      t.textContent = `${p.name}: ${p.what}`;
+      row.append(t);
+      field(row, "Monitor", choice(monitors, p.monitor)).onchange = e => call("arrange", { number: p.number, monitor: e.target.value, stacked: $("stacked").checked });
+      const host = state.host && p.number === 1;
+      row.append(button(host ? "End game" : "Close window", () => call("close", { number: p.number })));
+    } else {
+      const name = document.createElement("input");
+      name.value = p.name; name.maxLength = 20;
+      field(row, state && i === 0 && !joining() ? "Host's name" : "Name", name, true).oninput = e => { p.name = e.target.value; later(); };
+      field(row, "Monitor", choice(monitors, p.monitor)).onchange = e => { p.monitor = e.target.value; save(); };
+      field(row, "Controls", choice(pads, p.pad)).onchange = e => { p.pad = e.target.value; save(); };
+      const b = button("Remove", () => { players.splice(i, 1); drawn = ""; save(); });
+      b.disabled = players.length === 1;
+      row.append(b);
+    }
+    box.append(row);
+  });
+}
+const joining = () => document.querySelector("[name=join]:checked")?.value === "true";
+
+function show(s) {
+  state = s;
+  const c = s.settings;
+  if (!loaded) {
+    for (const k of ["game", "prefix", "proton", "address", "port", "password"]) $(k).value = c[k];
+    $("password2").value = c.password;
+    for (const k of ["online", "stacked"]) $(k).checked = c[k] === "true";
+    document.querySelector(`[name=join][value=${c.join}]`).checked = true;
+    players = Array.from({ length: +c.players }, (_, i) => ({ name: c["name" + i], monitor: c["monitor" + i], pad: c["pad" + i] }));
+    loaded = true;
+  }
+  $("message").textContent = s.message;
+  $("modstate").textContent = !s.found ? "FINAL FANTASY VI is not in this folder" : !s.installed ? "Game found. The mod is not installed" : s.outdated ? "The mod needs updating" : "Game found, mod installed";
+  $("install").textContent = s.outdated ? "Update mod" : "Install mod";
+  $("install").hidden = !s.found || (s.installed && !s.outdated);
+  $("remove").hidden = !s.installed;
+  $("install").disabled = $("remove").disabled = $("find").disabled = $("game").disabled = s.active;
+  $("advanced").hidden = !s.proton;
+  $("mode").inert = s.active; $("mode").style.opacity = s.active ? .6 : 1;
+  $("hosting").hidden = joining(); $("joining").hidden = !joining();
+  $("open").hidden = !$("online").checked;
+  $("how").textContent = !$("online").checked ? "" : `On your home network, friends enter ${s.lan || "this computer's address"}:${$("port").value}. Over the internet, forward that port on your router or use a VPN such as Tailscale. The connection is not encrypted, so don't reuse a password from elsewhere.`;
+  $("add").disabled = (s.active ? s.running : players).length >= 4;
+  $("play").textContent = s.active ? "Close all windows" : joining() ? "Join" : "Play";
+  $("play").disabled = !s.active && (!s.installed || s.outdated);
+  drawPlayers();
+}
+
+function freeName() {
+  const used = (state.active ? state.running : players).map(p => p.name);
+  for (let n = 1; ; n++) if (!used.includes("Player " + n)) return "Player " + n;
+}
+$("add").onclick = () => {
+  const p = { name: freeName(), monitor: "0", pad: "0" };
+  if (state.active) {
+    // Bring back someone from the list who isn't playing, before inventing a new player.
+    call("add", players.find(q => !state.running.some(r => r.name === q.name)) || p);
+  } else { players.push(p); save(); }
+};
+$("find").onclick = async () => { await save(); await call("find", {}); $("game").value = state.settings.game; };
+$("install").onclick = async () => { await save(); $("modstate").textContent = "Installing…"; call("install", {}); };
+$("remove").onclick = () => { if (confirm("Remove the mod from the game? Your saves stay.")) call("remove", {}); };
+$("play").onclick = async () => {
+  if (state.active) return state.running.length && confirm("Close every window? Anything since the host's last save is lost.") && call("stop", {});
+  await save(); call("start", {});
+};
+for (const k of ["game", "prefix", "proton", "address", "port", "password", "password2"]) $(k).oninput = later;
+$("online").onchange = save;
+$("stacked").onchange = async () => { await save(); if (state.active) for (const p of state.running) call("arrange", { number: p.number, monitor: p.monitor, stacked: $("stacked").checked }); };
+document.querySelectorAll("[name=join]").forEach(r => r.onchange = () => { drawn = ""; save(); });
+call("state");
+setInterval(() => { if (!timer) call("state"); }, 1000);
+</script>
+</html>

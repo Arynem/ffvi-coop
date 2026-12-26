@@ -1,0 +1,137 @@
+#if DEBUG_HOOKS
+using System;
+using System.IO;
+using System.Linq;
+using Last.Management;
+using UnityEngine;
+
+namespace FfviCoop;
+
+/// Test builds only: runs commands from $FFVI_COOP_DEBUG/cmd and appends results to $FFVI_COOP_DEBUG/out.
+class DebugHooks {
+    readonly Coop coop;
+    readonly string dir = Environment.GetEnvironmentVariable("FFVI_COOP_DEBUG")?.Replace("{n}", Plugin.Cfg.Player.ToString());
+    float next;
+    public DebugHooks(Coop c) { coop = c; if (!string.IsNullOrEmpty(dir)) File.AppendAllText(dir + "/out", "ready\n"); }
+
+    public void Tick() {
+        if (string.IsNullOrEmpty(dir) || Time.unscaledTime < next) return;
+        next = Time.unscaledTime + 0.1f;
+        if (!File.Exists(dir + "/cmd")) return;
+        string text;
+        try { text = File.ReadAllText(dir + "/cmd"); File.Delete(dir + "/cmd"); } catch (IOException) { return; }
+        foreach (var line in text.Split('\n').Select(l => l.Trim()).Where(l => l != "")) {
+            string r;
+            try { r = Run(line.Split(' ')); } catch (Exception e) { r = "ERR " + e; }
+            File.AppendAllText(dir + "/out", $"> {line}\n{r}\n.\n");
+        }
+    }
+
+    static System.Collections.Generic.IEnumerable<Last.Data.User.OwnedItemData> Each(Il2CppSystem.Collections.Generic.Dictionary<int, Last.Data.User.OwnedItemData> d) {
+        foreach (var kv in d) yield return kv.Value;
+    }
+
+    string Run(string[] a) {
+        switch (a[0]) {
+            case "slots": return string.Join("\n", SaveSlotManager.Instance().SaveSlotDataList.ToArray().Where(s => s != null && s.IsSuccess).Select(s => $"slot {s.Id} {s.CurrentArea} {s.CurrentLocation} {s.TimeStamp}"));
+            case "load": {
+                var m = SaveSlotManager.Instance();
+                m.CurrentSlotId = int.Parse(a[1]);
+                m.GotoLoadSaveData(m.GetTargetSaveSlotData(int.Parse(a[1])));
+                return "loading";
+            }
+            case "state": {
+                var me = coop.Me;
+                var s = $"status={coop.Status} map={Coop.Map} focused={Application.isFocused} screen={Screen.width}x{Screen.height} me={(me == null ? "none" : me.transform.localPosition.ToString() + " active=" + me.gameObject.activeInHierarchy + " sprite=" + me.SpriteRenderer?.sprite?.name + " parent=" + me.transform.parent?.name)}";
+                return string.Join("\n", new[] { s }.Concat(coop.Others.Describe()));
+            }
+            case "list": return UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.UI.KeyInput.LoadGameWindowController>()).Length > 0 ? "SaveList" : "other";
+            case "screen": return UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.UI.KeyInput.SavePopup>()).Length > 0 ? "LoadPopup" : "other";
+            case "bird": {
+                var fc = coop.Controller.mapHandle.TryCast<Last.Map.FieldController>();
+                var o = $"view={fc.MapViewType} bird={fc.IsBirdView} cells={coop.Controller.mapHandle.GetMapHorizontalCellLength()}x{coop.Controller.mapHandle.GetMapVerticalCellLength()}";
+                var me = coop.Me.transform.localPosition;
+                foreach (var x in UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldSpriteEntity>())) {
+                    var e = x.Cast<Last.Entity.Field.FieldSpriteEntity>();
+                    var d = e.transform.localPosition - me;
+                    var r = e.SpriteRenderer;
+                    if (d.x * d.x + d.y * d.y > 400 * 400 || r == null || r.sprite == null) continue;
+                    o += $"\n{e.name} d={d.x},{d.y},{d.z} rend={r.transform.position.x:f2},{r.transform.position.y:f2},{r.transform.position.z:f2} rs={r.transform.lossyScale} rot={r.transform.eulerAngles} bounds={r.bounds.size} order={r.sortingOrder} mat={r.sharedMaterial?.shader?.name} piv={r.sprite.pivot} up={r.transform.parent?.name}/{r.transform.parent?.parent?.name}";
+                }
+                return o;
+            }
+            case "shared": return coop.Shared.Describe();
+            case "free": { var f = coop.Controller; var i = Last.Interpreter.Integrator.Instance; return $"{f.GetIl2CppType().Name} input={f.InputEnable} active={f.gameObject.activeInHierarchy} player={f.fieldPlayer?.gameObject.activeInHierarchy} stop={i?.isPlayerActStop} working={i?.working} fieldScript={i?.isFieldScript} mapScript={i?.isMapScript} move={f.fieldPlayer?.moveState} all={string.Join(",", UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Map.FieldPlayerController>()).Select(x => x.GetIl2CppType().Name + ":" + x.Cast<Last.Map.FieldPlayerController>().InputEnable))}"; }
+            case "warp": { var h = coop.Controller.eventHandle; var d = new Last.Map.LoadData(); d.NextMapData(int.Parse(a[1]), a.Length > 2 ? int.Parse(a[2]) : 1, Last.Map.ViewType.Normal); h.EventGotoMap(d, true, false); return "ok"; }
+            case "open": {
+                var b = UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldTresureBox>()).Select(o => o.Cast<Last.Entity.Field.FieldTresureBox>()).First(x => x.tresureBoxProperty.FlagId == int.Parse(a[1]));
+                b.TakeAction(coop.Me); return "ok";
+            }
+            case "title": return UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.UI.KeyInput.TitleWindowController>()).Select(o => o.Cast<Last.UI.KeyInput.TitleWindowController>()).Select(t => $"idle={t.IsIdleState()} state={t.stateMachine?.Current}").FirstOrDefault() ?? "none";
+            case "json": { var m = Last.Map.SaveMapManager.Instance; m.DelegateSetupParameters?.Invoke(false); var j = m.ToJson(false); return $"user={UserDataManager.Instance().ToJSON(false).Length} map={j.Length} data={Last.Interpreter.DataStorage.Instance.Serialize().Length}\n{j}"; }
+            case "go": {
+                var t = UnityEngine.Object.FindObjectOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.UI.KeyInput.TitleWindowController>()).Cast<Last.UI.KeyInput.TitleWindowController>();
+                var c = t.loadGameController;
+                switch (a[1]) {
+                    case "1": t.stateMachine.Change(Last.UI.KeyInput.TitleWindowController.State.LoadGame); break;
+                    case "2": {
+                        var l = c.listController; int at = -1;
+                        for (int i = 0; i < l.contentList.Count; i++) if (l.contentList[i].SlotData?.Id == int.Parse(a[2])) at = i;
+                        if (at < 0) return "slot not in list";
+                        l.selectCursor.Index = at; l.SelectContent(l.selectCursor, default); if (a.Length > 3) l._UpdateController_b__43_0(); else { l.CurrentSlotData = l.contentList[at].SlotData; l.OnKeyAction.Invoke(); }
+                    } break;
+                    case "0": break;
+                    case "3": c.savePopup.OnPositiveAction.Invoke(); break;
+                }
+                return $"cursor={c.listController?.selectCursor?.Index} data={c.listController?.CurrentSlotData?.Id} key={c.listController?.OnKeyAction != null} list={string.Join(",", Enumerable.Range(0, c.listController?.contentList?.Count ?? 0).Select(i => c.listController.contentList[i].SlotData?.Id.ToString() ?? "-"))} yes={c.savePopup?.OnPositiveAction != null} title={t.stateMachine.Current} load={c.stateMachine?.Current} popup={c.savePopup?.gameObject.activeInHierarchy} slot={SaveSlotManager.Instance().CurrentSlotId}";
+            }
+            case "partyinfo": return coop.Party?.Describe();
+            case "setup": Last.Map.SaveMapManager.Instance.DelegateSetupParameters?.Invoke(false); return "ok";
+            case "capture": { var w = System.Diagnostics.Stopwatch.StartNew(); var b = Party.Capture(); return $"{b.Length} bytes in {w.ElapsedMilliseconds} ms"; }
+            case "rt": {
+                var f = Last.Camera.FrontRenderTarget.Instance;
+                var o = $"cur={f.currentType} prev={f.prevType} size={f.currentScreenSize} ";
+                for (int i = 0; i < f.targets.Length; i++) o += $"[{i} {f.targets[i].tex?.name} {f.targets[i].tex?.width}x{f.targets[i].tex?.height} {f.targets[i].tex?.GetInstanceID()}]";
+                foreach (var x in Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<Camera>())) { var c = x.Cast<Camera>(); if (c.isActiveAndEnabled) o += $"\ncam {c.name} d={c.depth} rt={c.targetTexture?.GetInstanceID()} {c.targetTexture?.name}"; }
+                var m = Party.Find<BirdViewMesh>(); o += $"\nmesh rt={m?.mapRenderTexture?.GetInstanceID()} mat={m?.materialClone?.mainTexture?.GetInstanceID()}";
+                return o;
+            }
+            case "fix": {
+                bool bird = coop.Controller.mapHandle.TryCast<Last.Map.FieldController>()?.IsBirdView == true;
+                switch (a[1]) {
+                    case "1": Party.Find<BirdViewMesh>()?.UpdateRenderTexture(); break;
+                    case "2": Last.Camera.FrontRenderTarget.SetFieldTarget(bird, true); break;
+                    case "3": Party.Find<Last.Camera.CommonCamera>().ResetRenderTargets(); break;
+                }
+                return "ok " + bird;
+            }
+            case "save": return $"{SaveSlotManager.Instance().Save(int.Parse(a[1]), null, false)}";
+            case "gear": return string.Join(" ", UserDataManager.Instance().OwnedCharacterList.ToArray().Where(c => c.Id == int.Parse(a[1])).SelectMany(c => Enumerable.Range(1, 6).Select(i => { c.EquipmentData.TryGetValue((Last.Defaine.EquipSlotType)i, out var it); return $"{i}={it?.ContentId}"; })));
+            case "unequip": { var c = UserDataManager.Instance().OwnedCharacterList.ToArray().First(x => x.Id == int.Parse(a[1])); c.EquipmentData.Remove((Last.Defaine.EquipSlotType)int.Parse(a[2])); return "ok"; }
+            case "below": { // stand under the chest with this flag
+                var b = UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldTresureBox>()).Select(o => o.Cast<Last.Entity.Field.FieldTresureBox>()).First(x => x.tresureBoxProperty.FlagId == int.Parse(a[1]));
+                var m = Last.Map.SaveMapManager.Instance; m.DelegateSetupParameters?.Invoke(false);
+                var p = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonDocument.Parse(m.ToJson(false)).RootElement.GetProperty("playerEntity").GetString()).RootElement.GetProperty("position");
+                var d = b.transform.localPosition - coop.Me.transform.localPosition;
+                var at = new Vector3((float)p.GetProperty("x").GetDouble() + d.x / 16, (float)p.GetProperty("y").GetDouble() - d.y / 16 + 1, d.z + (float)p.GetProperty("z").GetDouble());
+                var l = new Last.Map.LoadData(); l.NextMapData(Coop.Map, at, 1, 0, Last.Map.ViewType.Normal);
+                coop.Controller.eventHandle.EventGotoMap(l, true, false); return $"to {at}";
+            }
+            case "totitle": if (a.Length > 1) Party.Confirm(Party.Prompt()); else Party.Prompt().OpenBackToTitlePopup(); return "ok";
+            case "sizes": { var d = Last.Interpreter.DataStorage.Instance; return $"scenario={d.scenario.bits.Length}w treasure={d.treasure.bits.Length}w global={d.global.Length}"; }
+            case "items": { var u = UserDataManager.Instance(); return $"gil={u.OwendGil} espers={u.OwnedMagicStoneList.Count} " + string.Join(" ", Each(u.normalOwnedItems).Select(i => $"{i.ContentId}:{i.Count}/{i.EquipCount}")); }
+            case "party": { var u = UserDataManager.Instance(); return string.Join(" ", u.OwnedCharacterList.ToArray().Select(c => $"{c.Id}:{c.Name}:{(c.IsEnableCorps ? "on" : "off")}")) + " | " + string.Join(" ", u.corpsList.ToArray().Select(c => $"{c.CharacterId}/{c.Id}")); }
+            case "give": new OwnedItemClient().AddOwnedItem(int.Parse(a[1]), int.Parse(a[2])); return "ok";
+            case "take": new OwnedItemClient().RemoveOwnedItem(int.Parse(a[1]), int.Parse(a[2])); return "ok";
+            case "gil": new OwnedItemClient().AddGil(int.Parse(a[1])); return "ok";
+            case "flag": Last.Interpreter.DataStorage.Instance.Set((Last.Interpreter.DataStorage.Category)int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3])); return "ok";
+            case "getflag": return "" + Last.Interpreter.DataStorage.Instance.Get((Last.Interpreter.DataStorage.Category)int.Parse(a[1]), int.Parse(a[2]));
+            case "savepath": return SaveSlotManager.Instance().GetSavePath();
+            case "chests": return string.Join("\n", UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldTresureBox>()).Select(o => o.Cast<Last.Entity.Field.FieldTresureBox>()).Select(b => $"chest flag={b.tresureBoxProperty.FlagId} item={b.tresureBoxProperty.ContentId}x{b.tresureBoxProperty.ContentNum} open={b.isOpen} taken={Progress.IsTaken(b)} pos={b.transform.localPosition}"));
+            case "split": return coop.Split?.Describe() ?? "off";
+            case "shot": ScreenCapture.CaptureScreenshot(a[1]); return "ok";
+            default: return "unknown";
+        }
+    }
+}
+#endif

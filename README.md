@@ -1,0 +1,128 @@
+# FFVI Co-op
+
+Local split-screen and online co-op for **FINAL FANTASY VI Pixel Remaster** on Steam.
+
+![Two players in one room; one has just opened a chest](docs/split-screen.jpg)
+
+Each player gets their own window and controller. You see each other walk around, and you share story
+progress, chests, items, gil, espers and party members. **Battles are not shared:** each player
+fights their own.
+
+| | |
+| --- | --- |
+| Linux (Steam with Proton) | Works, tested with Proton 10 |
+| Windows | Planned. The code covers it, but there is no build yet and it is untested |
+| Mac | Untested; would need CrossOver |
+
+This is an early version. It is a fan project, not affiliated with Square Enix. Every computer needs
+its own Steam copy of the game.
+
+## Install
+
+1. In Steam, start FINAL FANTASY VI once and close it again.
+2. Download `ffvi-coop-linux-x64.tar.gz` from this repository's **Releases** page and unpack it:
+
+   ```bash
+   tar xzf ffvi-coop-linux-x64.tar.gz
+   ```
+
+3. Start the launcher. It opens as a page in your browser that only your computer can reach.
+
+   ```bash
+   ./ffvi-coop/ffvi-coop
+   ```
+
+4. The launcher finds your Steam copy by itself. If it doesn't, enter the game's folder. Then press
+   **Install mod**.
+
+   ![The Install mod button](docs/install.png)
+
+## Play on one computer
+
+1. List the players. For each one, choose a monitor and how they play: a controller (**Press a
+   button** asks each player in turn) or the keyboard.
+
+   ![The launcher with two players](docs/launcher.png)
+
+2. Press **Play**. The first start after installing takes longer, up to a few minutes, and needs the
+   internet once: the mod loader downloads files that match the game.
+3. When a window asks for it, press a button on your controller, or click the window and press Enter
+   to use the keyboard.
+4. In the first window, the host loads a save as usual. Everyone else joins by themselves once the
+   host is walking around.
+
+With several monitors, everyone gets a whole screen:
+
+![Two players on two monitors](docs/two-monitors.jpg)
+
+While you play, the launcher can add players, close windows and move them to another monitor.
+**End game** closes everything.
+
+![The launcher during a game](docs/playing.png)
+
+## Play online
+
+**Host:** tick **Let other computers join**, choose a password and press **Play**.
+
+![Hosting for other computers](docs/online.png)
+
+**Friends:** install the mod on their own computer, choose **Join someone else's game**, enter the
+address and password from the host, and press **Join**.
+
+- On the same home network, the launcher shows the address to give out.
+- Over the internet, the host forwards TCP port 7994 on their router, or everyone uses a VPN such as
+  Tailscale.
+- The connection is **not encrypted**, and that includes the password. Don't use one you use elsewhere.
+
+Online play has been tested between two copies on one computer, not yet between two computers.
+
+## Saves
+
+- Co-op starts from a **copy** of your saves. Your solo saves are never changed.
+- **Only the host saves.** Each guest's place and gear is kept with that save under their name, so use
+  the same name every time. New players start where the host is.
+- Anything after the host's last save is lost when the host quits.
+- If the host loads another save, everyone moves to it.
+- Co-op saves are in `Documents/My Games/FINAL FANTASY VI PR/coop` and are not uploaded to Steam Cloud.
+
+## Known limits
+
+- Two windows side by side on one monitor have borders, because the game keeps its 16:9 picture.
+- A story scene plays only for the player who triggers it. The others get its result.
+- Two players can each wear a copy of the same item.
+- Four players at once and controllers that aren't Xbox-compatible are untested.
+
+## If something goes wrong
+
+| Problem | Try |
+| --- | --- |
+| "Window 1 closed straight away" | Close the game if it is already running from Steam |
+| "is not a Proton prefix" | Start the game from Steam once, then try again |
+| A guest keeps waiting | The host must be walking around, not in a battle or menu |
+| A controller stopped working | Plug it back in, wait about five seconds and press a button |
+| Anything else | See `BepInEx/LogOutput.log` in the game's folder |
+
+## Remove
+
+Press **Remove mod** in the launcher. Your co-op saves stay where they are.
+
+## Build it yourself
+
+The launcher and server are Rust with no dependencies: `cargo build --release`, `cargo test`.
+
+The plugin (C#) compiles against files that only exist in a game folder where BepInEx has run once, so
+it needs a build folder, given as `FFVI_TEST_DIR`, containing:
+
+- `game/`: a copy of the game with BepInEx 6.0.0-pre.2 (Unity.IL2CPP, win-x64), started once
+- `bepinex-unpacked/`: the same BepInEx download, unpacked
+- `dotnet/`: the .NET 8 SDK
+
+Then `plugin/build.sh OUT_DIR` builds the plugin, `plugin/test.sh` tests the window layout, and
+`./package.sh` puts the whole download together in `dist/`.
+
+`ffvi-coop serve` runs only the server, for a computer nobody plays on. The launcher always hosts its
+own, so this is only for experiments so far.
+
+## Licenses
+
+The download includes BepInEx and other open-source software; see [licenses](licenses/README.md).
