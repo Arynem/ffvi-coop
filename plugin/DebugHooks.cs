@@ -14,7 +14,18 @@ class DebugHooks {
     float next;
     public DebugHooks(Coop c) { coop = c; if (!string.IsNullOrEmpty(dir)) File.AppendAllText(dir + "/out", "ready\n"); }
 
+    internal static bool Bare;
+    float watch; string seen;
+    void Watch() {
+        if (Time.unscaledTime > watch) return;
+        var c = coop.Controller; var i = Last.Interpreter.Integrator.Instance;
+        var s = $"map={Coop.Map} input={c?.InputEnable} active={c != null && c.fieldPlayer != null && c.fieldPlayer.gameObject.activeInHierarchy} stop={i?.isPlayerActStop} working={i?.working} free={coop.Shared.Free}";
+        if (s != seen) Plugin.Out.LogInfo($"WATCH {Time.unscaledTime:0.00} {s} pos={(coop.Me != null ? coop.Me.transform.localPosition.ToString() : "")}");
+        seen = s;
+    }
+
     public void Tick() {
+        Watch();
         if (string.IsNullOrEmpty(dir) || Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.1f;
         if (!File.Exists(dir + "/cmd")) return;
@@ -122,6 +133,14 @@ class DebugHooks {
                 var l = new Last.Map.LoadData(); l.NextMapData(Coop.Map, at, 1, 0, Last.Map.ViewType.Normal);
                 coop.Controller.eventHandle.EventGotoMap(l, true, false); return $"to {at}";
             }
+            case "shift": { // move this many cells
+                var m = Last.Map.SaveMapManager.Instance; m.DelegateSetupParameters?.Invoke(false);
+                var p = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonDocument.Parse(m.ToJson(false)).RootElement.GetProperty("playerEntity").GetString()).RootElement.GetProperty("position");
+                var d = new Vector3(int.Parse(a[1]) * 16, int.Parse(a[2]) * 16, 0);
+                var at = new Vector3((float)p.GetProperty("x").GetDouble() + d.x / 16, (float)p.GetProperty("y").GetDouble() - d.y / 16, d.z + (float)p.GetProperty("z").GetDouble());
+                var l = new Last.Map.LoadData(); l.NextMapData(Coop.Map, at, 1, 0, coop.Controller.mapHandle.TryCast<Last.Map.FieldController>().MapViewType);
+                coop.Controller.eventHandle.EventGotoMap(l, true, false); return $"to {at}";
+            }
             case "totitle": if (a.Length > 1) Party.Confirm(Party.Prompt()); else Party.Prompt().OpenBackToTitlePopup(); return "ok";
             case "sizes": { var d = Last.Interpreter.DataStorage.Instance; return $"scenario={d.scenario.bits.Length}w treasure={d.treasure.bits.Length}w global={d.global.Length}"; }
             case "items": { var u = UserDataManager.Instance(); return $"gil={u.OwendGil} espers={u.OwnedMagicStoneList.Count} " + string.Join(" ", Each(u.normalOwnedItems).Select(i => $"{i.ContentId}:{i.Count}/{i.EquipCount}")); }
@@ -156,7 +175,22 @@ class DebugHooks {
             case "pcol": foreach (var u in Last.Battle.BattlePlugManager.Instance().GetPlayerUnits()) { u.BattleUnitDataInfo.Parameter.CurrentHP = 0; Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(u, Last.Defaine.ConditionType.UnableFight); } return "ok";
             case "force": Last.Battle.BattlePlugManager.Instance().BattleEndJugment.resultType = (Last.Battle.BattleEndJugment.ResultType)int.Parse(a[1]); return "ok";
             case "efight": coop.Controller.eventHandle.Cast<Last.Map.EventProcedure>().Last_Map_IEventAccessor_EventEncountBoss(Last.Data.Master.MasterManager.Instance.GetData<Last.Data.Master.MonsterParty>(int.Parse(a[1])), Vector2.zero, int.Parse(a[2])); return "ok";
-            case "mode": coop.Bosses.SetMode((Bosses.Mode)int.Parse(a[1])); return "ok";
+            case "mode": coop.Bosses.SetMode((Bosses.Mode)int.Parse(a[1]), (Bosses.Share)int.Parse(a[2])); return "ok";
+            case "steps": { var l = coop.Controller.mapHandle.TryCast<Last.Map.FieldController>().encountLot; if (a.Length > 1) l.subtractSteps = int.Parse(a[1]); if (a.Length > 2) l.moveCounter = int.Parse(a[2]); return $"on={l.IsEnable()} ready={l.IsReady()} table={l.encountInfo?.GetIl2CppType().Name} moved={l.moveCounter} subtract={l.subtractSteps}"; }
+            case "bare": { // the game without us, except for controllers and the save folder
+                Bare = true;
+                HarmonyLib.Harmony.UnpatchID("ffvi.coop");
+                new HarmonyLib.Harmony("ffvi.coop.bare").CreateClassProcessor(typeof(Saves)).Patch();
+                return "patched=" + string.Join(",", HarmonyLib.Harmony.GetAllPatchedMethods().Where(m => HarmonyLib.Harmony.GetPatchInfo(m)?.Owners.Count > 0).Select(m => m.Name));
+            }
+            case "menu": {
+                var ui = UnityEngine.Object.FindObjectOfType<Last.UI.KeyInput.BattleMenuController>();
+                if (ui == null) return "no menu";
+                var ci = ui.commandInputController;
+                return $"menu={ui.stateMachine?.Current} auto={ui.IsAuto} pause={ui.IsPause} show={ui.IsShow} waiting={ui.IsWaiting()} force={ui.IsForceWaiting()} input={(ci == null ? "none" : ci.gameObject.activeInHierarchy.ToString())} target={ui.SelectedTarget?.ownedCharacterData?.Name}";
+            }
+            case "watch": watch = Time.unscaledTime + float.Parse(a[1]); return "ok";
+            case "near": return string.Join(" ", new byte[] { 0, 1, 2, 3 }.Select(i => $"{i}:{coop.Others.IsNear(i)}"));
             case "hps": return string.Join(" ", UserDataManager.Instance().corpsList.ToArray().Select(c => UserDataManager.Instance().OwnedCharacterList.ToArray().FirstOrDefault(o => o.Id == c.CharacterId)).Where(o => o != null).Select(o => $"{o.Name}={o.Parameter.CurrentHP}/{string.Join("+", o.Parameter.CurrentConditionList.ToArray().Select(x => x.Id))}"));
             case "boss": return coop.Bosses.Describe();
             default: return "unknown";

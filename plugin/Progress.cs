@@ -30,7 +30,11 @@ class Progress {
     List<Entry> offline = new();
     Phase phase;
     bool snapshotReady, seedWanted, reloaded;
-    int knownLoads;
+    int knownLoads, wasMap;
+    const float Jump = 150; // further than anyone walks between two looks
+    Vector3 was;
+    float settled;
+    static float leaving = -100; // when the last change of map began
     float next, freeSince = -1, toastUntil;
     string toast;
 
@@ -47,6 +51,8 @@ class Progress {
 
     [HarmonyPatch(typeof(DataStorage), nameof(DataStorage.Deserialize))]
     static class Loaded { static void Postfix() => loads++; }
+    [HarmonyPatch(typeof(EventProcedure), nameof(EventProcedure.EventGotoMap))]
+    static class Leaving { static void Prefix() => leaving = Time.unscaledTime; }
     [HarmonyPatch(typeof(DataStorage), nameof(DataStorage.Initialize))]
     static class Started { static void Postfix() => loads++; }
 
@@ -67,6 +73,13 @@ class Progress {
     }
 
     public void Update(FieldPlayerController field) {
+        // Every frame: controls keep working while the screen fades to another map, and nothing may start then.
+        var at = field?.fieldPlayer?.transform.localPosition ?? was;
+        bool moved = Coop.Map != wasMap || (at - was).sqrMagnitude > Jump * Jump;
+        wasMap = Coop.Map;
+        was = at;
+        if (moved) { leaving = -100; settled = Time.unscaledTime + 1.5f; }
+        if (Time.unscaledTime - leaving < 5 || Time.unscaledTime < settled) { freeSince = -1; return; }
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.25f;
         bool free = field != null && field.InputEnable && field.gameObject.activeInHierarchy && field.fieldPlayer != null

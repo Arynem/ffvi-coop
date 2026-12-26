@@ -50,6 +50,7 @@ button.main { background:var(--go); border-color:var(--go); color:#fff; font-wei
   <label class="check"><input type="radio" name="join" value="true">Join someone else's game</label>
   <div id="hosting">
     <div class="row"><label class="wide">Boss battles<select id="bosses"><option value="0">Together: bosses have more HP for each player</option><option value="1">Together: bosses have their normal HP</option><option value="2">Separate: everyone fights their own</option></select></label></div>
+    <div class="row"><label class="wide">Ordinary battles<select id="battles"><option value="2">Everything: everyone joins every battle</option><option value="1">Nearby: players within about a screen join</option><option value="0">Off: everyone fights their own</option></select></label></div>
     <label class="check"><input type="checkbox" id="online">Let other computers join</label>
     <div id="open" class="row"><label>Port<input id="port" inputmode="numeric"></label><label class="wide">Password<input id="password" autocomplete="off"></label></div>
     <p id="how" class="note"></p>
@@ -82,7 +83,7 @@ async function call(what, data) {
 
 function settings() {
   const s = { players: players.length, join: document.querySelector("[name=join]:checked").value };
-  for (const k of ["game", "prefix", "proton", "address", "port", "bosses"]) s[k] = $(k).value;
+  for (const k of ["game", "prefix", "proton", "address", "port", "bosses", "battles"]) s[k] = $(k).value;
   for (const k of ["online", "stacked"]) s[k] = $(k).checked;
   s.password = (s.join === "true" ? $("password2") : $("password")).value;
   players.forEach((p, i) => { s["name" + i] = p.name; s["monitor" + i] = p.monitor; s["pad" + i] = p.pad; });
@@ -149,7 +150,7 @@ function show(s) {
   state = s;
   const c = s.settings;
   if (!loaded) {
-    for (const k of ["game", "prefix", "proton", "address", "port", "password", "bosses"]) $(k).value = c[k];
+    for (const k of ["game", "prefix", "proton", "address", "port", "password", "bosses", "battles"]) $(k).value = c[k];
     $("password2").value = c.password;
     for (const k of ["online", "stacked"]) $(k).checked = c[k] === "true";
     document.querySelector(`[name=join][value=${c.join}]`).checked = true;
@@ -192,7 +193,7 @@ $("play").onclick = async () => {
   await save(); call("start", {});
 };
 for (const k of ["game", "prefix", "proton", "address", "port", "password", "password2"]) $(k).oninput = later;
-$("online").onchange = $("bosses").onchange = save;
+$("online").onchange = $("bosses").onchange = $("battles").onchange = save;
 $("stacked").onchange = async () => { await save(); if (state.active) for (const p of state.running) call("arrange", { number: p.number, monitor: p.monitor, stacked: $("stacked").checked }); };
 document.querySelectorAll("[name=join]").forEach(r => r.onchange = () => { drawn = ""; save(); });
 call("state");

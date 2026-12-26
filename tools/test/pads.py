@@ -2,7 +2,7 @@
 """Four virtual Xbox 360 controllers for testing. Reads lines from a FIFO:
    PAD BUTTON [SECONDS]   e.g. "1 a", "2 left 0.5"   (dpad and buttons)"""
 import fcntl, os, struct, sys, threading, time
-KEYS = dict(a=0x130, b=0x131, x=0x133, y=0x134, lb=0x136, rb=0x137, back=0x13a, start=0x13b)
+KEYS = dict(a=0x130, b=0x131, x=0x133, y=0x134, lb=0x136, rb=0x137, back=0x13a, start=0x13b, rs=0x13e)
 HATS = dict(left=(0x10, -1), right=(0x10, 1), up=(0x11, -1), down=(0x11, 1))
 def make(n):
     fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)

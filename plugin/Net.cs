@@ -31,7 +31,7 @@ class Msg {
 
 /// Keeps one connection to the server alive. No game calls happen on its threads.
 class Net {
-    const byte Version = 3;
+    const byte Version = 4;
     const int MaxEntries = 1000, MaxBody = 60000;
     readonly string host, room, password, name;
     readonly int port;
@@ -72,13 +72,16 @@ class Net {
                 queue.Add(Frame(Kind.Hello, w => { w.Write(Version); Str(w, room); Str(w, password); Str(w, name); }));
                 var writer = new Thread(() => {
                     try {
+                        // The answers to regular pings stop us timing out while everyone else is quiet,
+                        // so they are needed even when we have plenty to send ourselves.
+                        var ping = Frame(Kind.Ping, _ => { });
+                        long pinged = Environment.TickCount64;
                         while (true) {
-                            // A ping every few idle seconds stops either side timing out.
-                            if (!queue.TryTake(out var b, 4000)) {
-                                if (queue.IsCompleted) return;
-                                b = Frame(Kind.Ping, _ => { });
-                            }
-                            stream.Write(b, 0, b.Length);
+                            if (queue.TryTake(out var b, 4000)) stream.Write(b, 0, b.Length);
+                            else if (queue.IsCompleted) return;
+                            if (Environment.TickCount64 - pinged < 4000) continue;
+                            pinged = Environment.TickCount64;
+                            stream.Write(ping, 0, ping.Length);
                         }
                     } catch (Exception) { tcp.Close(); }
                 }) { IsBackground = true };

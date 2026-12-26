@@ -17,12 +17,13 @@ class Peers {
         public bool Exact;
     }
 
-    const float SendInterval = 1f / 15, Snap = 64f, WorldSize = 4096f;
+    const float SendInterval = 1f / 15, Snap = 64f, WorldSize = 4096f, Near = 240f;
     readonly Dictionary<byte, Peer> peers = new();
     readonly Dictionary<string, Sprite> sprites = new();
     PeerState last;
     float nextSend, nextIndex;
     int indexedMap = -1;
+    bool wraps;
     GUIStyle style;
     Material material;
     SpriteRenderer self;
@@ -47,6 +48,14 @@ class Peers {
 
     Peer Get(byte id) => peers.TryGetValue(id, out var p) ? p : peers[id] = new Peer();
 
+    /// Within about one screen of us, on the same map.
+    public bool IsNear(byte id) {
+        if (self == null || last == null || !peers.TryGetValue(id, out var p) || p.State == null || p.State.Map != last.Map) return false;
+        float x = Mathf.Abs(p.State.X - last.X), y = Mathf.Abs(p.State.Y - last.Y);
+        if (wraps) { x = Mathf.Min(x, WorldSize - x); y = Mathf.Min(y, WorldSize - y); }
+        return x < Near && y < Near;
+    }
+
     static void Hide(Peer p) {
         if (p.Go != null) Object.Destroy(p.Go);
         p.Go = null; p.Rend = null; p.Shown = null;
@@ -55,6 +64,7 @@ class Peers {
     public void Update(Net net, FieldPlayer me, int map, bool overworld) {
         var mine = me != null && me.gameObject.activeInHierarchy ? me.SpriteRenderer : null;
         self = mine;
+        wraps = overworld;
         var parent = mine != null ? me.transform.parent : null;
         if (mine == null || parent == null) {
             foreach (var p in peers.Values) Hide(p);

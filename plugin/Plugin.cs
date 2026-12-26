@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace FfviCoop;
 
-[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.2.0")]
+[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.3.0")]
 public class Plugin : BasePlugin {
     internal static ManualLogSource Out;
     internal static Settings Cfg;
@@ -29,6 +29,7 @@ class Settings {
     public readonly int Player, Pad;
     public readonly bool Host;
     internal readonly Bosses.Mode Bosses;
+    internal readonly Bosses.Share Battles;
     public bool Guest => Server != "" && !Host;
 
     public Settings(BepInEx.Configuration.ConfigFile c) {
@@ -44,6 +45,7 @@ class Settings {
         Server = Get("Online", "Server", "", "Server to use, as address:port. Empty turns co-op off. The launcher sets all of these.");
         Host = Get("Online", "Host", false, "This copy hosts: its save is the one everybody plays.");
         Bosses = Get("Online", "Bosses", 0, "Boss battles, decided by the host. 0: together, and bosses have more HP for each player. 1: together with normal HP. 2: everyone for themselves.") switch { 1 => FfviCoop.Bosses.Mode.Normal, 2 => FfviCoop.Bosses.Mode.Apart, _ => FfviCoop.Bosses.Mode.Scaled };
+        Battles = Get("Online", "Battles", 0, "Ordinary battles, decided by the host. 0: everyone for themselves. 1: together with players nearby. 2: everything together.") switch { 1 => FfviCoop.Bosses.Share.Nearby, 2 => FfviCoop.Bosses.Share.Everything, _ => FfviCoop.Bosses.Share.Off };
         Room = Get("Online", "Room", "main", "Players in the same room play together.");
         Password = Get("Online", "Password", "", "The server's password. It is sent unencrypted, so don't reuse a real one.");
         Name = Get("Online", "Name", "Player", "Name shown above your character. The host keeps your place under this name.");
@@ -85,7 +87,7 @@ public class Coop : MonoBehaviour {
     void Awake() {
         var c = Plugin.Cfg;
         if (c.Server != "") net = new Net(c.Server, c.Room, c.Password, c.Name);
-        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, c.Host, c.Bosses); }
+        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, peers, c); }
         if (c.Session != "") split = new SplitScreen(c);
         Application.runInBackground = true;
 #if DEBUG_HOOKS
@@ -109,6 +111,9 @@ public class Coop : MonoBehaviour {
 
     void Tick() {
         split?.Update();
+#if DEBUG_HOOKS
+        if (DebugHooks.Bare) return;
+#endif
         if (net == null || Blocked != null) return;
         if ((controllers.Length == 0 || controllers[0] == null) && Time.unscaledTime >= nextFind) {
             nextFind = Time.unscaledTime + 0.5f;
@@ -142,7 +147,7 @@ public class Coop : MonoBehaviour {
             GUI.Label(new Rect(0, 0, Screen.width, Screen.height), "", coverStyle);
             GUI.backgroundColor = Color.white;
             peers.Label(new Rect(0, Screen.height * 0.45f, Screen.width, 40), cover, TextAnchor.MiddleCenter);
-        } else { peers.OnGUI(); bosses.OnGUI(peers); }
+        } else { if (!Bosses.InBattle) peers.OnGUI(); bosses.OnGUI(peers); }
         if (split?.Prompt is string prompt) peers.Label(new Rect(0, Screen.height * 0.9f, Screen.width, 40), prompt, TextAnchor.MiddleCenter);
         if (Blocked != null || net.Status != "connected") peers.Label(new Rect(8, 6, Screen.width, 32), "Co-op " + (Blocked ?? net.Status), TextAnchor.MiddleLeft);
         else if ((party.Toast ?? bosses.Toast ?? progress.Toast) is string toast) peers.Label(new Rect(8, 6, Screen.width, 32), toast, TextAnchor.MiddleLeft);

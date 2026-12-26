@@ -5,8 +5,8 @@ Local split-screen and online co-op for **FINAL FANTASY VI Pixel Remaster** on S
 ![Two players in one room; one has just opened a chest](docs/split-screen.jpg)
 
 Each player gets their own window and controller. You see each other walk around, and you share story
-progress, chests, items, gil, espers and party members. **Boss battles are fought together**; in
-ordinary battles everyone fights on their own.
+progress, chests, items, gil, espers and party members. **Boss battles are fought together**, and
+ordinary battles can be too.
 
 | | |
 | --- | --- |
@@ -84,6 +84,20 @@ gear.
   where they were with 1 HP. If that player is the host, everyone moves to the save the host loads.
 - Someone who is busy, for example in another battle, joins as soon as they are free.
 - Gil and items the boss drops count once and are shared afterwards.
+
+## Ordinary battles
+
+The host chooses under **Ordinary battles** in the launcher:
+
+| Setting | What happens |
+| --- | --- |
+| Everything | Everyone joins every battle, wherever they are |
+| Nearby | Players on the same map within about one screen join. Walking up to a fight joins it too |
+| Off (default) | Everyone fights their own |
+
+They work like boss battles, except that enemies keep their normal HP, and if the player who ran into
+the enemies runs away, the others can finish the fight. Whoever is pulled in gets a fresh stretch of
+steps before their own next random battle.
 
 ## Play online
 
