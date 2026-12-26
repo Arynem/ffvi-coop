@@ -102,6 +102,15 @@ steps before their own next random battle.
 Nobody is pulled out of a story scene, a conversation, a menu or a shop. The game tells you that a fight
 is on, and you join once you're done.
 
+### When you're in different places
+
+- Story progress, items and new party members are shared wherever you are. If someone leaves the party, you keep
+  the rest of your own line-up.
+- Where the story splits you into several parties, each player leads their own. What others do elsewhere
+  doesn't change them.
+- When one player gets an airship, everyone gets one, parked where the first player lands.
+- When the world changes for one player, it changes for everyone: you all wake up in the same place.
+
 ## Play online
 
 **Host:** tick **Let other computers join**, choose a password and press **Play**.

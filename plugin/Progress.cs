@@ -320,28 +320,36 @@ class Progress {
         if (changes.Count > 0) lastSent = "got " + string.Join(" ", changes.Take(12).Select(e => $"{e.Cat}:{e.Idx}={e.Val}"));
     }
 
-    /// Takes over a line-up when somebody new has joined. When people only left, everyone keeps the rest of their own party.
-    /// So does someone leading several parties at once, as long as the one they control has anybody left in it.
+    /// Takes over a line-up when somebody new has joined. When people only left, everyone keeps the rest of their own party
+    /// and the free places go to the others in the line-up. Someone leading several parties at once keeps those,
+    /// as long as the one they control has anybody left in it.
     static bool Regroup(int[] lineup, bool joined, bool always) {
         var user = UserDataManager.Instance();
         var corps = CorpsClient.Instance();
         bool Here(int id) => id != 0 && Owned().Any(c => c.Id == id && c.IsEnableCorps);
-        int Size(int slot) => user.corpsSlots.TryGetValue(slot, out var l) ? l.ToArray().Count(c => Here(c.CharacterId)) : 0;
-        void Put(int slot, int at, int who) => corps.SetSlot((UserDataManager.CorpsSlot)slot, at, who / 10, who % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front);
-        int active = user.CorpsSlotIndex;
-        bool several = Flag(SwitchParties) && Enumerable.Range(0, 3).Count(i => Size(i) > 0) > 1;
-        if ((several || !joined) && !always && Size(active) > 0) {
-            for (int slot = 0; slot < 3; slot++) {
-                var now = user.corpsSlots[slot].ToArray();
-                for (int at = 0; at < now.Length; at++) if (now[at].CharacterId != 0 && !Here(now[at].CharacterId)) Put(slot, at, 0);
+        List<int> In(int slot) => user.corpsSlots.TryGetValue(slot, out var l)
+            ? l.ToArray().Where(c => Here(c.CharacterId)).Select(c => c.CharacterId * 10 + (int)c.Id).ToList() : new();
+        void Put(int slot, List<int> who) {
+            for (int at = 0; at < 4; at++) {
+                int v = at < who.Count ? who[at] : 0;
+                corps.SetSlot((UserDataManager.CorpsSlot)slot, at, v / 10, v % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front);
             }
-        } else {
-            if (lineup == null || !lineup.Any(v => Here(v / 10))) return true;
-            for (int slot = 0; slot < 3; slot++)
-                for (int at = 0; at < 4; at++) Put(slot, at, slot == active && Here(lineup[at] / 10) ? lineup[at] : 0);
         }
+        int active = user.CorpsSlotIndex;
+        var parties = Enumerable.Range(0, 3).Select(In).ToArray();
+        var theirs = (lineup ?? Array.Empty<int>()).Where(v => Here(v / 10)).ToList();
+        if (Flag(SwitchParties) && !always && parties[active].Count > 0 && parties.Count(p => p.Count > 0) > 1) {
+            for (int slot = 0; slot < 3; slot++) Put(slot, parties[slot]);
+            return true;
+        }
+        var mine = parties[active];
+        if (always || joined && theirs.Count > 0 || mine.Count == 0) mine = theirs;
+        else mine.AddRange(theirs.Where(v => mine.All(m => m / 10 != v / 10)).Take(4 - mine.Count).ToList());
+        if (mine.Count == 0) return true;
+        for (int slot = 0; slot < 3; slot++) Put(slot, slot == 0 ? mine : new());
+        if (active != 0) corps.SwitchSlot(UserDataManager.CorpsSlot.Slot1);
         // Switching to a party with nobody in it leaves the screen black for good.
-        if (Enumerable.Range(0, 3).Count(i => Size(i) > 0) < 2) foreach (int f in new[] { SwitchParties, MoogleDefense }) SetBit(DataStorage.Instance.scenario, new Entry(Scenario, f, 0));
+        foreach (int f in new[] { SwitchParties, MoogleDefense }) SetBit(DataStorage.Instance.scenario, new Entry(Scenario, f, 0));
         return true;
     }
 
