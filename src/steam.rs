@@ -1,5 +1,6 @@
 //! Finds the Steam copy of the game, and the Proton build that runs it on Linux.
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub const APP: &str = "1173820";
 pub const EXE: &str = "FINAL FANTASY VI.exe";
@@ -10,9 +11,17 @@ fn vdf(text: &str, key: &str) -> Vec<String> {
     text.lines().map(parts).filter(|p| p.len() >= 4 && p[1] == key).map(|p| p[3].replace("\\\\", "\\")).collect()
 }
 
+/// The value in the output of `reg query`, which may contain spaces.
+fn registry_value(text: &str) -> Option<String> {
+    Some(text.lines().find_map(|l| l.split_once("REG_SZ"))?.1.trim().to_string())
+}
+
 pub fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if cfg!(windows) {
+        // Steam notes where it is installed; the usual folders are only a fallback.
+        let asked = Command::new("reg").args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"]).output();
+        roots.extend(asked.ok().and_then(|o| registry_value(&String::from_utf8_lossy(&o.stdout))).map(PathBuf::from));
         for v in ["ProgramFiles(x86)", "ProgramFiles"] {
             roots.extend(std::env::var_os(v).map(|p| PathBuf::from(p).join("Steam")));
         }
@@ -56,6 +65,13 @@ pub fn default_prefix(game: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_steam_path_from_registry_output() {
+        let text = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    d:/my games/steam\r\n\r\n";
+        assert_eq!(registry_value(text).as_deref(), Some("d:/my games/steam"));
+        assert_eq!(registry_value("ERROR: not found"), None);
+    }
 
     #[test]
     fn finds_game_in_second_library() {

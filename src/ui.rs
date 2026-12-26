@@ -304,7 +304,7 @@ pub fn run(open: bool, mod_files: Option<PathBuf>) -> Result<(), String> {
     let key: String = (0..2).map(|_| format!("{:016x}", RandomState::new().build_hasher().finish())).collect();
     let url = format!("http://{}/{key}/", listener.local_addr().map_err(e)?);
     private(&config.join("page"), &url).map_err(e)?;
-    println!("Launcher: {url}");
+    println!("Launcher: {url}\nKeep this window open while you play.");
     if open {
         browse(&url);
     }

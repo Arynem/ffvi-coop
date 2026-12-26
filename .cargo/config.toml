@@ -1,0 +1,3 @@
+# No need for the Visual C++ runtime on the player's computer.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

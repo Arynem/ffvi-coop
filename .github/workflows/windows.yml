@@ -1,0 +1,43 @@
+# Builds and tests the launcher on Windows. package.sh turns the result into the Windows download.
+name: Windows launcher
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "tests/**", "Cargo.*", ".cargo/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test
+      - run: cargo build --release
+      - name: Launcher starts, installs into a stand-in game folder, and removes itself again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:APPDATA = "$pwd\t\config"
+          $game = "$pwd\t\Steam games\FINAL FANTASY VI PR"; $plugin = "BepInEx\plugins\FfviCoop.dll"
+          mkdir $game, "$pwd\t\mod\BepInEx\plugins", $env:APPDATA | Out-Null
+          'x' > "$game\FINAL FANTASY VI.exe"; 'x' > "$pwd\t\mod\$plugin"
+          $p = Start-Process target\release\ffvi-coop.exe '--no-browser','--mod',"`"$pwd\t\mod`"" -PassThru
+          Start-Sleep 2
+          $url = Get-Content "$env:APPDATA\ffvi-coop\page"
+          function Do-It($what, $body) { $r = Invoke-RestMethod "$url$what" -Method Post -Body $body; if ($r.message) { throw "${what}: $($r.message)" }; $r }
+          if ((Invoke-WebRequest $url).Content -notmatch 'FFVI Co-op') { throw 'page did not load' }
+          Do-It save @{ game = $game; players = 1; name0 = 'Ann'; join = 'false' } | Out-Null
+          if (-not (Do-It install @{}).installed) { throw 'not installed' }
+          if (-not (Test-Path "$game\$plugin")) { throw 'plugin file missing' }
+          Do-It remove @{} | Out-Null
+          $left = (Get-ChildItem $game -Recurse -Name) -join ','
+          if ($left -ne 'FINAL FANTASY VI.exe') { throw "left behind: $left" }
+          Stop-Process $p
+          'all good'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffvi-coop-windows
+          path: target/release/ffvi-coop.exe
+          if-no-files-found: error
