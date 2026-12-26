@@ -9,6 +9,7 @@ using Last.Entity.Field;
 using Last.Interpreter;
 using Last.Management;
 using Last.Map;
+using Last.Message;
 using UnityEngine;
 
 namespace FfviCoop;
@@ -38,13 +39,16 @@ class Progress {
     float next, freeSince = -1, toastUntil;
     string toast;
 
+    /// Set while a guest is in some other game than the host's, which must not mix with it.
+    public bool Elsewhere;
+
     readonly bool host;
     public Progress(Net n, bool isHost) { net = n; host = isHost; }
     public static int Loads => loads;
     public bool On => phase == Phase.On && knownLoads == loads;
     public bool Free => freeSince >= 0 && Time.unscaledTime - freeSince >= 0.7f;
     public string Toast => Time.unscaledTime < toastUntil ? toast : null;
-    public string Describe() => $"phase={phase} loads={loads} free={freeSince >= 0} pending={pending.Count} agreed={agreed.Count} last={lastSent}";
+    public string Describe() => $"phase={phase} loads={loads} free={freeSince >= 0} story={Story} pending={pending.Count} agreed={agreed.Count} last={lastSent}";
     string lastSent = "";
 
     static bool Adds(byte cat) => cat is Item or Gil;
@@ -82,11 +86,11 @@ class Progress {
         if (Time.unscaledTime - leaving < 5 || Time.unscaledTime < settled) { freeSince = -1; return; }
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.25f;
-        bool free = field != null && field.InputEnable && field.gameObject.activeInHierarchy && field.fieldPlayer != null
-            && field.fieldPlayer.gameObject.activeInHierarchy && !EventRunning() && !Bosses.InBattle;
+        bool free = field != null && (field.InputEnable || field == Bosses.Held) && field.gameObject.activeInHierarchy && field.fieldPlayer != null
+            && field.fieldPlayer.gameObject.activeInHierarchy && !Story && !Bosses.InBattle;
         if (!free) { freeSince = -1; return; }
         if (freeSince < 0) freeSince = Time.unscaledTime;
-        if (Time.unscaledTime - freeSince < 0.7f || net.Status != "connected") return;
+        if (Elsewhere || Time.unscaledTime - freeSince < 0.7f || net.Status != "connected") return;
 
         if (knownLoads != loads) {
             // A different save: nothing we agreed on applies to it any more.
@@ -134,11 +138,13 @@ class Progress {
 
     void Say(string s) { toast = s; toastUntil = Time.unscaledTime + 6; Plugin.Out.LogInfo(s); }
 
-    static bool EventRunning() {
-        var i = Integrator.Instance;
-        // The game can leave the first one on after a battle although nothing is running any more.
-        return i != null && i.isPlayerActStop && i.working;
-    }
+    /// In a cutscene, a conversation or any other text box. The game often leaves the controls on during these.
+    public static bool Story => Integrator.Instance?.working == true
+        || Open(MessageWindowManager.instance, m => m.IsOpen()) || Open(MessageMultipleWindowManager.instance, m => m.IsOpen())
+        || Open(MessageSelectWindowManager.instance, m => m.IsOpen()) || Open(MessageChoiceWindowManager.instance, m => m.IsOpen())
+        || Open(LineFadeMessageManager.instance, m => m.IsOpen);
+
+    static bool Open<T>(T window, Func<T, bool> open) where T : UnityEngine.Object => window != null && open(window);
 
     // ---- comparing ----
 

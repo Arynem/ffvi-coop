@@ -31,6 +31,7 @@ class SplitScreen {
 filter.Asking ? $"{cfg.Name}: press a button on your controller\nor Enter to use the keyboard" : null;
 
     public bool Tap { set => filter.Tap = value; }
+    public bool Mute { set => filter.Mute = value; }
 
     public void Update() {
         session.Update();

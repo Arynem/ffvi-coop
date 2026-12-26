@@ -6,7 +6,9 @@ using HarmonyLib;
 using Last.Battle;
 using Last.Data.Master;
 using Last.Defaine;
+using Last.Management;
 using Last.Map;
+using Last.UI;
 using UnityEngine;
 using BattleState = Last.Battle.BattleController.BattleState;
 using ResultType = Last.Battle.BattleEndJugment.ResultType;
@@ -214,7 +216,7 @@ class Bosses {
         foreach (var u in BattlePlugManager.Instance().GetPlayerUnits()) if (u?.BattleUnitDataInfo?.Parameter != null) yield return u;
     }
 
-    public void Update(FieldController map) {
+    public void Update(FieldController map, FieldPlayerController player) {
         float now = Time.unscaledTime;
         if (started is var (p, b, isBoss)) {
             started = null;
@@ -224,8 +226,9 @@ class Bosses {
                 if (isBoss) Say("Boss! The others are on their way");
             }
         }
-        if (role == Role.None) { Join(map, now); return; }
+        if (role == Role.None) { if (!Join(map, player, now)) Release(); return; }
         if (Playing) {
+            Release();
             Count();
             if (stage == Stage.Loading) { stage = Stage.Fighting; changed = true; if (role == Role.Owner) CountPlayers(); }
             if (role == Role.Owner) Own(now); else HelpOut(now);
@@ -250,6 +253,7 @@ class Bosses {
     }
 
     void Finish() {
+        Release();
         if (stage != Stage.Over) { stage = Stage.Over; result = ResultType.Escape; }
         nextSend = 0;
         Send();
@@ -259,25 +263,50 @@ class Bosses {
         allies.Clear();
     }
 
-    void Join(FieldController map, float now) {
-        if (fight == null || fight.Id == finished || fight.Stage == Stage.Over || !Fresh(fight.Heard) || party.Loading || !progress.On) return;
+    /// The controls we switched off so that the player's last step ends before the battle starts.
+    internal static FieldPlayerController Held;
+    Vector3 heldAt;
+    float heldSince, stillSince;
+
+    static void Release() {
+        if (Held != null) Held.InputEnable = true;
+        Held = null;
+    }
+
+    static bool InMenu => MenuManager.instance is { } m && m != null && m.IsOpen || ShopUIManager.instance is { } s && s != null && s.IsOpen
+        || GpsMenuUIManager.instance is { } g && g != null && g.IsOpen;
+
+    /// True while a battle is about to start, so the player has to stand still.
+    bool Join(FieldController map, FieldPlayerController player, float now) {
+        if (fight == null || fight.Id == finished || fight.Stage == Stage.Over || !Fresh(fight.Heard) || party.Loading || !progress.On) { joining = false; return false; }
         if (joining) {
-            if (now - began < 10) return;
+            if (now - began < 10) return true;
             joining = false; // the battle never started
             finished = fight.Id;
-            return;
+            return false;
         }
         // Someone who walks up to a fight that is still going on joins it then.
-        if (!fight.Boss && share != Share.Everything && !peers.IsNear(fight.Owner)) return;
+        if (!fight.Boss && share != Share.Everything && !peers.IsNear(fight.Owner)) return false;
         string what = fight.Boss ? "a boss" : "monsters";
-        if (!progress.Free || map == null) { if (fight.Boss) Say($"{Name(fight.Owner)} is fighting {what}. You join as soon as you're free"); return; }
+        if (InMenu) { Say($"{Name(fight.Owner)} is fighting {what}. You join when you close the menu"); return false; }
+        if (!progress.Free || map == null || player?.fieldPlayer == null) {
+            if (Progress.Story) Say($"{Name(fight.Owner)} is fighting {what}. You join after this scene");
+            else if (fight.Boss) Say($"{Name(fight.Owner)} is fighting {what}. You join as soon as you're free");
+            return false;
+        }
         var monsters = MasterManager.Instance.GetData<MonsterParty>(fight.Party);
-        if (monsters == null) { finished = fight.Id; return; }
+        if (monsters == null) { finished = fight.Id; return false; }
+        // A step that ends on a door would change the map underneath the battle, so let it end first.
+        var at = player.fieldPlayer.transform.localPosition;
+        if (Held == null) { Held = player; player.InputEnable = false; heldAt = at; heldSince = stillSince = now; }
+        if (at != heldAt) { heldAt = at; stillSince = now; }
+        if (now - stillSince < 0.25f && now - heldSince < 3) return true;
         joining = true;
         began = now;
         Say($"Joining {Name(fight.Owner)}'s fight against {what}");
         map.encountLot?.Shuffle(); // the usual steps before our own next random battle, as after any other
         map.Last_Map_IMapEncounter_ExcuteEncount(monsters, fight.Background);
+        return true;
     }
 
     void Count() {

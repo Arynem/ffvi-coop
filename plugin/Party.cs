@@ -47,7 +47,7 @@ class Party {
     public Party(Net n, Progress p, bool isHost) { net = n; progress = p; host = isHost; }
 
     public string Describe() => host ? $"host slot={slot} latest={string.Join(",", latest.Keys)}" : $"guest step={step} start={start?.Length}";
-    public bool Loading => !host && step != Step.Playing;
+    public bool Loading => !host && (step != Step.Playing || progress.Elsewhere);
     /// The logos before the title screen can be skipped with a button.
     public bool SkipLogos => !host && step == Step.Need && title == null;
     public string Cover => !Loading ? null : net.Status != "connected" ? "Connecting to the host" : start == null ? "Waiting for the host to be walking around" : "Joining the host's game";
@@ -214,10 +214,17 @@ class Party {
                 start = null;
                 leave = owesSave = false;
                 nextKeep = now + 5;
+                knownLoads = Progress.Loads;
                 Go(Step.Playing);
                 break;
             case Step.Playing:
-                if (title != null && !progress.Free) { nextAsk = 0; start = null; Go(Step.Need); return; } // game over, or left through the menu
+                if (title != null && !progress.Free) { nextAsk = 0; start = null; progress.Elsewhere = false; Go(Step.Need); return; } // game over, or left through the menu
+                if (knownLoads != Progress.Loads && !progress.Elsewhere) {
+                    // After a game over, or in the menu, the game offers saves that are not the host's.
+                    Plugin.Out.LogInfo("that was not the host's game, joining again");
+                    progress.Elsewhere = leave = true;
+                    start = null;
+                }
                 if (!progress.Free) return;
                 if (leave) {
                     leave = false;
@@ -232,7 +239,7 @@ class Party {
                 }
                 break;
             case Step.Leaving:
-                if (title != null) { nextAsk = 0; Go(Step.Need); return; }
+                if (title != null) { nextAsk = 0; progress.Elsewhere = false; Go(Step.Need); return; }
                 if (now - stepSince < 0.5f || Prompt()?.IsOpenPopup != true) return;
                 Confirm(Prompt());
                 break;
@@ -279,6 +286,11 @@ class Party {
         d.CreateSlotListData();
         return d;
     }
+
+    // Left alone, the title screen starts a long demo, and a guest could only join once that ends.
+    // Stopping the demo itself is too late: the game would still go back to the title after the next battle.
+    [HarmonyPatch(typeof(TitleWindowController), nameof(TitleWindowController.IsIdleState))]
+    static class Idle { static void Postfix(ref bool __result) { if (Plugin.Cfg.Guest) __result = false; } }
 
     [HarmonyPatch(typeof(SaveSlotManager), nameof(SaveSlotManager.Save), typeof(int), typeof(Il2CppSystem.Action<bool>), typeof(bool))]
     static class Save {

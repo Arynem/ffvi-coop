@@ -99,6 +99,9 @@ They work like boss battles, except that enemies keep their normal HP, and if th
 the enemies runs away, the others can finish the fight. Whoever is pulled in gets a fresh stretch of
 steps before their own next random battle.
 
+Nobody is pulled out of a story scene, a conversation, a menu or a shop. The game tells you that a fight
+is on, and you join once you're done.
+
 ## Play online
 
 **Host:** tick **Let other computers join**, choose a password and press **Play**.

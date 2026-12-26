@@ -15,11 +15,13 @@ class DebugHooks {
     public DebugHooks(Coop c) { coop = c; if (!string.IsNullOrEmpty(dir)) File.AppendAllText(dir + "/out", "ready\n"); }
 
     internal static bool Bare;
+    [HarmonyLib.HarmonyPatch(typeof(Last.UI.KeyInput.TitleWindowController), nameof(Last.UI.KeyInput.TitleWindowController.PlayOpening))]
+    static class DemoLog { static void Prefix() => Plugin.Out.LogInfo("TITLE DEMO"); }
     float watch; string seen;
     void Watch() {
         if (Time.unscaledTime > watch) return;
         var c = coop.Controller; var i = Last.Interpreter.Integrator.Instance;
-        var s = $"map={Coop.Map} input={c?.InputEnable} active={c != null && c.fieldPlayer != null && c.fieldPlayer.gameObject.activeInHierarchy} stop={i?.isPlayerActStop} working={i?.working} free={coop.Shared.Free}";
+        var s = $"map={Coop.Map} input={c?.InputEnable} active={c != null && c.fieldPlayer != null && c.fieldPlayer.gameObject.activeInHierarchy} stop={i?.isPlayerActStop} working={i?.working} story={Progress.Story} free={coop.Shared.Free}";
         if (s != seen) Plugin.Out.LogInfo($"WATCH {Time.unscaledTime:0.00} {s} pos={(coop.Me != null ? coop.Me.transform.localPosition.ToString() : "")}");
         seen = s;
     }

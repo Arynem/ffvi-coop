@@ -35,6 +35,8 @@ class PadFilter {
 
     /// Set to make the game believe a button is being tapped.
     public volatile bool Tap;
+    /// The game behind a waiting screen must not react to buttons.
+    public volatile bool Mute;
 
     /// pad: 0 asks, 1-4 is a fixed slot, anything lower means no controller.
     public PadFilter(int pad, Session s) {
@@ -136,7 +138,7 @@ class PadFilter {
         Call original = null;
         Call mine = (s, d) => {
             if (s != 0) return NotConnected;
-            if (slot >= 0 && original((uint)slot, d) == 0) {
+            if (slot >= 0 && !Mute && original((uint)slot, d) == 0) {
                 if (!quiet) return 0;
                 if (Marshal.ReadInt16(d, 4) == 0) quiet = false;
             }

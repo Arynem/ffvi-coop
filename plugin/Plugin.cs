@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace FfviCoop;
 
-[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.3.0")]
+[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.3.1")]
 public class Plugin : BasePlugin {
     internal static ManualLogSource Out;
     internal static Settings Cfg;
@@ -121,7 +121,7 @@ public class Coop : MonoBehaviour {
         }
         controller = null;
         foreach (var c in controllers)
-            if (c != null && (controller == null || c.InputEnable)) controller = c;
+            if (c != null && (controller == null || c.InputEnable || c == Bosses.Held)) controller = c;
         while (net.Poll(out var m, out var reset)) {
             if (reset) { peers.Clear(); progress.Disconnected(); party.Disconnected(); bosses.Disconnected(); }
             else { peers.Handle(m); progress.Handle(m); party.Handle(m); bosses.Handle(m); }
@@ -131,8 +131,8 @@ public class Coop : MonoBehaviour {
         peers.Update(net, Me, Map, overworld);
         progress.Update(controller);
         party.Update();
-        bosses.Update(controller?.mapHandle?.TryCast<Last.Map.FieldController>());
-        if (split != null) split.Tap = party.SkipLogos;
+        bosses.Update(controller?.mapHandle?.TryCast<Last.Map.FieldController>(), controller);
+        if (split != null) { split.Tap = party.SkipLogos; split.Mute = party.Loading; }
     }
 
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
