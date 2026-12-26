@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace FfviCoop;
 
-[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.1.0")]
+[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.1.1")]
 public class Plugin : BasePlugin {
     internal static ManualLogSource Out;
     internal static Settings Cfg;

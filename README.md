@@ -11,7 +11,7 @@ fights their own.
 | | |
 | --- | --- |
 | Linux (Steam with Proton) | Works, tested with Proton 10 |
-| Windows | Planned. The code covers it, but there is no build yet and it is untested |
+| Windows 10 and 11 | New. The launcher is tested on Windows; playing has only been tested through Proton |
 | Mac | Untested; would need CrossOver |
 
 This is an early version. It is a fan project, not affiliated with Square Enix. Every computer needs
@@ -20,17 +20,24 @@ its own Steam copy of the game.
 ## Install
 
 1. In Steam, start FINAL FANTASY VI once and close it again.
-2. Download `ffvi-coop-linux-x64.tar.gz` from this repository's **Releases** page and unpack it:
-
-   ```bash
-   tar xzf ffvi-coop-linux-x64.tar.gz
-   ```
-
+2. Download the file for your system from the
+   [Releases page](https://github.com/Arynem/ffvi-coop/releases) and unpack it anywhere outside the
+   game's folder.
 3. Start the launcher. It opens as a page in your browser that only your computer can reach.
 
-   ```bash
-   ./ffvi-coop/ffvi-coop
-   ```
+   - **Windows** (`ffvi-coop-windows-x64.zip`): right-click the file, choose **Extract All**, then
+     open `ffvi-coop.exe`. Windows may warn about an unknown publisher, because the program isn't
+     signed: choose **More info**, then **Run anyway**. Keep the black window open while you play,
+     and have Steam running.
+   - **Linux** (`ffvi-coop-linux-x64.tar.gz`):
+
+     ```bash
+     tar xzf ffvi-coop-linux-x64.tar.gz
+     ```
+
+     ```bash
+     ./ffvi-coop/ffvi-coop
+     ```
 
 4. The launcher finds your Steam copy by itself. If it doesn't, enter the game's folder. Then press
    **Install mod**.
@@ -90,6 +97,7 @@ Online play has been tested between two copies on one computer, not yet between 
 - Two windows side by side on one monitor have borders, because the game keeps its 16:9 picture.
 - A story scene plays only for the player who triggers it. The others get its result.
 - Two players can each wear a copy of the same item.
+- On Windows, please report whether it works: nobody has played with it there yet.
 - Four players at once and controllers that aren't Xbox-compatible are untested.
 
 ## If something goes wrong
@@ -118,7 +126,8 @@ it needs a build folder, given as `FFVI_TEST_DIR`, containing:
 - `dotnet/`: the .NET 8 SDK
 
 Then `plugin/build.sh OUT_DIR` builds the plugin, `plugin/test.sh` tests the window layout, and
-`./package.sh` puts the whole download together in `dist/`.
+`./package.sh` puts the Linux download together in `dist/`. GitHub builds and tests the Windows
+launcher after each change; pass its `ffvi-coop.exe` to `package.sh` to get the Windows download too.
 
 `ffvi-coop serve` runs only the server, for a computer nobody plays on. The launcher always hosts its
 own, so this is only for experiments so far.
