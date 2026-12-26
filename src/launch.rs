@@ -24,6 +24,8 @@ pub struct Settings {
     pub proton: String,
     pub players: Vec<Player>,
     pub stacked: bool,
+    /// 0: boss fights together, with more HP for each player; 1: together, normal HP; 2: apart.
+    pub bosses: u8,
     /// Join someone else's game instead of hosting.
     pub join: bool,
     pub address: String,
@@ -42,6 +44,7 @@ impl Default for Settings {
             proton: String::new(),
             players: vec![player("Player 1"), player("Player 2")],
             stacked: false,
+            bosses: 0,
             join: false,
             address: String::new(),
             online: false,
@@ -265,6 +268,7 @@ impl Session {
         cmd.env("FFVI_COOP_SERVER", &self.address).env("FFVI_COOP_ROOM", "main").env("FFVI_COOP_PASSWORD", password);
         cmd.env("FFVI_COOP_HOST", (self.is_host() && n == 1).to_string());
         cmd.env("FFVI_COOP_NAME", &c.player.name).env("FFVI_COOP_PLAYER", n.to_string());
+        cmd.env("FFVI_COOP_BOSSES", self.settings.bosses.to_string());
         cmd.env("FFVI_COOP_PAD", c.player.pad.to_string()).env("FFVI_COOP_SESSION", seen);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let child = cmd.spawn().map_err(|e| format!("cannot start the game: {e}"))?;

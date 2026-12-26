@@ -27,6 +27,11 @@ class DebugHooks {
         }
     }
 
+    [HarmonyLib.HarmonyPatch(typeof(Last.Map.EventProcedure), nameof(Last.Map.EventProcedure.Last_Map_IEventAccessor_EventEncountBoss))]
+    static class BossLog { static void Prefix(Last.Data.Master.MonsterParty party, int battleBgAssetId) => Plugin.Out.LogInfo($"EVENT BOSS {party.Id} bg={battleBgAssetId}"); }
+    [HarmonyLib.HarmonyPatch(typeof(Last.Map.EventProcedure), nameof(Last.Map.EventProcedure.EventEncount))]
+    static class Encounters { static void Prefix(Last.Data.Master.MonsterParty party, int battleBgAssetId) => Plugin.Out.LogInfo($"EVENT FIGHT {party.Id} bg={battleBgAssetId}"); }
+
     static System.Collections.Generic.IEnumerable<Last.Data.User.OwnedItemData> Each(Il2CppSystem.Collections.Generic.Dictionary<int, Last.Data.User.OwnedItemData> d) {
         foreach (var kv in d) yield return kv.Value;
     }
@@ -130,6 +135,30 @@ class DebugHooks {
             case "chests": return string.Join("\n", UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldTresureBox>()).Select(o => o.Cast<Last.Entity.Field.FieldTresureBox>()).Select(b => $"chest flag={b.tresureBoxProperty.FlagId} item={b.tresureBoxProperty.ContentId}x{b.tresureBoxProperty.ContentNum} open={b.isOpen} taken={Progress.IsTaken(b)} pos={b.transform.localPosition}"));
             case "split": return coop.Split?.Describe() ?? "off";
             case "shot": ScreenCapture.CaptureScreenshot(a[1]); return "ok";
+            case "bosses": {
+                var mm = Last.Data.Master.MasterManager.Instance; var mons = mm.GetList<Last.Data.Master.Monster>(); var o = new System.Text.StringBuilder();
+                foreach (var kv in mm.GetList<Last.Data.Master.MonsterParty>()) {
+                    var p = kv.Value; var ids = new[] { p.Monster1, p.Monster2, p.Monster3, p.Monster4, p.Monster5, p.Monster6 }.Where(i => i > 0).ToArray();
+                    if (ids.Any(i => mons.ContainsKey(i) && mons[i].IsBoss())) o.Append($"party {p.Id} bg={p.BattleBackgroundAssetId} script={p.ScriptNameId} noesc={p.NotEscape}: " + string.Join(" ", ids.Select(i => $"{i}/hp{mons[i].Hp}/b{mons[i].Boss}/gil{mons[i].Gill}/drop{mons[i].DropRate}:{mons[i].DropContentId1}")) + "\n");
+                }
+                return o.ToString();
+            }
+            case "fight": coop.Controller.mapHandle.TryCast<Last.Map.FieldController>().Last_Map_IMapEncounter_ExcuteEncount(Last.Data.Master.MasterManager.Instance.GetData<Last.Data.Master.MonsterParty>(int.Parse(a[1])), a.Length > 2 ? int.Parse(a[2]) : 1); return "ok";
+            case "battle": {
+                var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
+                var c = Party.Find<Last.Battle.BattleController>();
+                return $"party={b.MonsterParty?.Id} state={c?.stateMachine?.Current} result={b.BattleEndJugment.resultType} " + string.Join(" ", b.GetPlayerUnits().Select(u => $"P[{u.GetOwnedCharacterData()?.Name} {u.BattleUnitDataInfo.Parameter.CurrentHP}]").Concat(b.GetEnemyUnits().Select(u => $"E[{u.UniqueId} m{u.GetMonster().Id} {u.BattleUnitDataInfo.Parameter.CurrentHP}/{u.BattleUnitDataInfo.Parameter.ConfirmedMaxHp()} base={u.BattleUnitDataInfo.Parameter.BaseMaxHp} dead={Last.Battle.BattleUtility.IsNotFight(u)}]")).Concat(b.GetDustEnemyUnits().Select(u => $"D[{u.UniqueId} m{u.GetMonster().Id}]")));
+            }
+            case "ehp": { var u = Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()[int.Parse(a[1])]; u.BattleUnitDataInfo.Parameter.CurrentHP = int.Parse(a[2]); Last.Battle.BattleUtility.CreateDamageView(u, 1234, false, false); return "ok"; }
+            case "ecol": Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()[int.Parse(a[1])], (Last.Defaine.ConditionType)int.Parse(a[2])); return "ok";
+            case "emax": { var u = Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()[int.Parse(a[1])]; u.BattleUnitDataInfo.Parameter.BaseMaxHp *= int.Parse(a[2]); u.BattleUnitDataInfo.Parameter.CurrentHP *= int.Parse(a[2]); return "ok"; }
+            case "php": foreach (var u in Last.Battle.BattlePlugManager.Instance().GetPlayerUnits()) u.BattleUnitDataInfo.Parameter.CurrentHP = int.Parse(a[1]); return "ok";
+            case "pcol": foreach (var u in Last.Battle.BattlePlugManager.Instance().GetPlayerUnits()) { u.BattleUnitDataInfo.Parameter.CurrentHP = 0; Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(u, Last.Defaine.ConditionType.UnableFight); } return "ok";
+            case "force": Last.Battle.BattlePlugManager.Instance().BattleEndJugment.resultType = (Last.Battle.BattleEndJugment.ResultType)int.Parse(a[1]); return "ok";
+            case "efight": coop.Controller.eventHandle.Cast<Last.Map.EventProcedure>().Last_Map_IEventAccessor_EventEncountBoss(Last.Data.Master.MasterManager.Instance.GetData<Last.Data.Master.MonsterParty>(int.Parse(a[1])), Vector2.zero, int.Parse(a[2])); return "ok";
+            case "mode": coop.Bosses.SetMode((Bosses.Mode)int.Parse(a[1])); return "ok";
+            case "hps": return string.Join(" ", UserDataManager.Instance().corpsList.ToArray().Select(c => UserDataManager.Instance().OwnedCharacterList.ToArray().FirstOrDefault(o => o.Id == c.CharacterId)).Where(o => o != null).Select(o => $"{o.Name}={o.Parameter.CurrentHP}/{string.Join("+", o.Parameter.CurrentConditionList.ToArray().Select(x => x.Id))}"));
+            case "boss": return coop.Bosses.Describe();
             default: return "unknown";
         }
     }

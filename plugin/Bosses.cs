@@ -1,0 +1,426 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using HarmonyLib;
+using Last.Battle;
+using Last.Data.Master;
+using Last.Defaine;
+using Last.Map;
+using UnityEngine;
+using BattleState = Last.Battle.BattleController.BattleState;
+using ResultType = Last.Battle.BattleEndJugment.ResultType;
+
+namespace FfviCoop;
+
+/// Boss battles together: everyone fights the same boss, each with their own party.
+///
+/// Whoever runs into the boss owns the fight. The others are put into the same battle, which runs
+/// normally in each copy; only the enemies' HP is shared. The owner's numbers count: helpers report
+/// what they did to an enemy and get back where it stands. Nobody loses while someone is standing.
+class Bosses {
+    public enum Mode : byte { Scaled = 0, Normal = 1, Apart = 2 }
+    enum Role { None, Owner, Helper }
+    enum Stage : byte { Loading, Fighting, Over }
+    const byte Rules = FirstOp, Fight = FirstOp + 1, Help = FirstOp + 2;
+    public const byte FirstOp = 100; // smaller ones belong to Party
+    const float Silence = 8;
+
+    record struct Unit(int Uid, int Monster);
+    record struct Hit(int Seq, Unit On, int Change);
+    class Ally { public string Name = ""; public int Id, Standing, Size, Damage, Seq; public Stage Stage; public ResultType Result; public float Heard; public bool Counted; }
+    class Snapshot { public byte Owner; public int Id, Party, Background, Ack; public Stage Stage; public ResultType Result; public Dictionary<Unit, (int Cur, int Max)> Hp = new(); public float Heard; }
+
+    readonly Net net;
+    readonly Progress progress;
+    readonly Party party;
+    readonly bool host;
+    readonly Dictionary<byte, string> names = new();
+    readonly Dictionary<byte, Ally> allies = new();
+    readonly Dictionary<Unit, int> last = new(); // HP as of the previous frame, to notice this copy's own changes
+    readonly List<Hit> hits = new();              // not yet confirmed by the owner
+    Mode mode;
+    Snapshot fight;
+    Stage stage;
+    ResultType result;
+    byte me;
+    int id, partyId, background, players, seq, damage, finished, size, standing;
+    float began, nextSend, endAt, toastUntil;
+    bool changed, synced, orphan;
+    string toast;
+
+    static Role role;
+    static bool joining, hold, spoils = true;
+    static float fallen = -100;
+    static (int Party, int Background)? started;
+    static BattleState state = BattleState.None;
+    static float engaged = -100; // when the current battle was triggered
+    static int beaten = -1;      // which loaded game ended in a game over
+
+    /// From the moment any battle is triggered until it is over, or after a game over
+    /// until something is loaded. A battle that never appears stops counting.
+    public static bool InBattle => state is not (BattleState.None or BattleState.End) || Time.unscaledTime - engaged < 20 || beaten == Progress.Loads;
+
+    public Bosses(Net n, Progress p, Party g, bool isHost, Mode m) { net = n; progress = p; party = g; host = isHost; mode = m; }
+
+    static bool Playing => state == BattleState.Play && BattlePlugManager.Instance()?.IsBattle() == true;
+    static BattleEndJugment Judge => BattlePlugManager.Instance().BattleEndJugment;
+    static bool Fresh(float heard) => Time.unscaledTime - heard < Silence;
+    static bool Down(BattleUnitData u) => u.BattleUnitDataInfo.Parameter.CurrentHP <= 0 || BattleUtility.IsNotFight(u);
+    static Unit Key(BattleEnemyData u) => new(u.UniqueId, u.GetMonster().Id);
+    string Name(byte who) => names.GetValueOrDefault(who, "Someone");
+
+    public string Describe() => $"mode={mode} role={role} state={state} stage={stage} result={result} players={players} standing={standing}/{size} damage={damage} unconfirmed={hits.Count} hold={hold} orphan={orphan} allies="
+        + string.Join(",", allies.Values.Select(a => $"{a.Name}:{a.Stage}:{a.Standing}/{a.Size}:{a.Damage}"));
+
+    // ---- what the game tells us ----
+
+    [HarmonyPatch(typeof(Last.Scene.Battle), nameof(Last.Scene.Battle.CreateBattleArugments))]
+    static class Starting {
+        static void Prefix(int monsterPartyId, int battleBackGroundAssetId, bool isBoss, int colosseumBetItemId) {
+            engaged = Time.unscaledTime;
+            state = BattleState.None;
+            if (colosseumBetItemId <= 0 && (isBoss || HasBoss(monsterPartyId))) started = (monsterPartyId, battleBackGroundAssetId);
+        }
+    }
+    [HarmonyPatch(typeof(BattleController), nameof(BattleController.StateChange))]
+    static class States {
+        static void Postfix(BattleState battleState) {
+            state = battleState;
+            if (state == BattleState.LoseResult) beaten = Progress.Loads;
+            if (state is BattleState.Init or BattleState.WinResult) beaten = -1; // the game offers to retry
+            if (state is BattleState.None or BattleState.End) engaged = -100;
+        }
+    }
+    [HarmonyPatch(typeof(BattleEndJugment), nameof(BattleEndJugment.Execute))]
+    static class Verdict {
+        static void Postfix(BattleEndJugment __instance) {
+            if (__instance.resultType != ResultType.Lose || role == Role.None) return;
+            fallen = Time.unscaledTime;
+            if (hold) __instance.resultType = ResultType.None;
+        }
+    }
+    // Items and gil are shared afterwards, so only the owner's copy may hand them out.
+    [HarmonyPatch(typeof(BattleItemDropPlug), nameof(BattleItemDropPlug.SetLotMonster))]
+    static class Drops { static bool Prefix() => spoils; }
+    [HarmonyPatch(typeof(BattleItemDropPlug), nameof(BattleItemDropPlug.GetDropGils))]
+    static class DropGil { static void Postfix(ref int __result) { if (!spoils) __result = 0; } }
+    [HarmonyPatch(typeof(BattleAddExpPlug), nameof(BattleAddExpPlug.GetGil))]
+    static class Gil { static void Postfix(ref int __result) { if (!spoils) __result = 0; } }
+
+    static bool HasBoss(int partyId) {
+        var all = MasterManager.Instance;
+        var p = all.GetData<MonsterParty>(partyId);
+        if (p == null) return false;
+        return new[] { p.Monster1, p.Monster2, p.Monster3, p.Monster4, p.Monster5, p.Monster6, p.Monster7, p.Monster8, p.Monster9 }
+            .Any(i => i > 0 && all.GetData<Monster>(i)?.IsBoss() == true);
+    }
+
+    // ---- messages ----
+
+    public void Disconnected() {
+        names.Clear();
+        allies.Clear();
+        if (role == Role.Helper) orphan = true;
+        fight = null;
+    }
+
+    public void Handle(Msg m) {
+        switch (m.Kind) {
+            case Kind.Welcome: me = m.Id; break;
+            case Kind.Joined: names[m.Id] = m.Text; if (host) SendRules(); break;
+            case Kind.Left:
+                names.Remove(m.Id);
+                if (allies.Remove(m.Id, out var gone) && gone.Counted) Shrink();
+                if (fight?.Owner == m.Id) LostOwner();
+                break;
+            case Kind.Got when m.Data.Length > 0 && m.Data[0] >= FirstOp: Read(m.Id, new BinaryReader(new MemoryStream(m.Data))); break;
+        }
+    }
+
+#if DEBUG_HOOKS
+    public void SetMode(Mode m) { mode = m; SendRules(); }
+#endif
+
+    void SendRules() => net.SendTo(255, new[] { Rules, (byte)mode });
+
+    void Read(byte from, BinaryReader r) {
+        float now = Time.unscaledTime;
+        switch (r.ReadByte()) {
+            case Rules: if (!host) mode = (Mode)r.ReadByte(); break;
+            case Fight: {
+                var f = new Snapshot { Owner = from, Id = r.ReadInt32(), Party = r.ReadInt32(), Background = r.ReadInt32(), Stage = (Stage)r.ReadByte(), Result = (ResultType)r.ReadByte(), Heard = now };
+                ReadAlly(from, f.Id, r, f.Stage, f.Result);
+                for (int n = r.ReadByte(); n > 0; n--) { byte who = r.ReadByte(); int ack = r.ReadInt32(); if (who == me) f.Ack = ack; }
+                for (int n = r.ReadByte(); n > 0; n--) f.Hp[new Unit(r.ReadInt32(), r.ReadInt32())] = (r.ReadInt32(), r.ReadInt32());
+                if (role == Role.Helper ? f.Id != id : fight != null && fight.Id != f.Id && fight.Stage != Stage.Over && Fresh(fight.Heard)) return;
+                fight = f;
+                if (role == Role.Helper) hits.RemoveAll(h => h.Seq <= f.Ack);
+                break;
+            }
+            case Help: {
+                int of = r.ReadInt32();
+                var s = (Stage)r.ReadByte();
+                var a = ReadAlly(from, of, r, s, (ResultType)r.ReadByte());
+                var got = new List<Hit>();
+                for (int n = r.ReadByte(); n > 0; n--) got.Add(new Hit(r.ReadInt32(), new Unit(r.ReadInt32(), r.ReadInt32()), r.ReadInt32()));
+                if (role == Role.Owner && of == id) Take(a, got);
+                break;
+            }
+        }
+    }
+
+    Ally ReadAlly(byte from, int of, BinaryReader r, Stage s, ResultType res) {
+        if (!allies.TryGetValue(from, out var a) || a.Id != of) a = allies[from] = new Ally { Id = of };
+        a.Name = Name(from); a.Standing = r.ReadByte(); a.Size = r.ReadByte(); a.Damage = r.ReadInt32(); a.Stage = s; a.Result = res; a.Heard = Time.unscaledTime;
+        return a;
+    }
+
+    void Send() {
+        if (Time.unscaledTime < nextSend && !(changed && Time.unscaledTime > nextSend - 0.85f)) return;
+        nextSend = Time.unscaledTime + 1;
+        changed = false;
+        var ms = new MemoryStream();
+        var w = new BinaryWriter(ms);
+        void Us() { w.Write((byte)standing); w.Write((byte)size); w.Write(damage); }
+        if (role == Role.Owner) {
+            w.Write(Fight); w.Write(id); w.Write(partyId); w.Write(background); w.Write((byte)stage); w.Write((byte)result);
+            Us();
+            w.Write((byte)allies.Count);
+            foreach (var (who, a) in allies) { w.Write(who); w.Write(a.Id == id ? a.Seq : 0); }
+            var units = Playing ? Enemies().ToList() : new();
+            w.Write((byte)units.Count);
+            foreach (var u in units) { var p = u.BattleUnitDataInfo.Parameter; var k = Key(u); w.Write(k.Uid); w.Write(k.Monster); w.Write(p.CurrentHP); w.Write(p.BaseMaxHp); }
+        } else {
+            w.Write(Help); w.Write(id); w.Write((byte)stage); w.Write((byte)result);
+            Us();
+            var some = hits.Take(200).ToList(); // the rest follows once these are confirmed
+            w.Write((byte)some.Count);
+            foreach (var h in some) { w.Write(h.Seq); w.Write(h.On.Uid); w.Write(h.On.Monster); w.Write(h.Change); }
+        }
+        net.SendTo(255, ms.ToArray());
+    }
+
+    // ---- the fight ----
+
+    static IEnumerable<BattleEnemyData> Enemies() {
+        foreach (var u in BattlePlugManager.Instance().GetEnemyUnits()) if (u?.GetMonster() != null && u.BattleUnitDataInfo?.Parameter != null) yield return u;
+    }
+    static IEnumerable<BattlePlayerData> Ours() {
+        foreach (var u in BattlePlugManager.Instance().GetPlayerUnits()) if (u?.BattleUnitDataInfo?.Parameter != null) yield return u;
+    }
+
+    public void Update(FieldController map) {
+        float now = Time.unscaledTime;
+        if (started is var (p, b)) {
+            started = null;
+            if (joining) { joining = false; Begin(Role.Helper, fight.Id, fight.Party, fight.Background); }
+            else if (mode != Mode.Apart && names.Count > 0 && net.Status == "connected" && progress.On) {
+                Begin(Role.Owner, new System.Random().Next(1, int.MaxValue), p, b);
+                Say("Boss! The others are on their way");
+            }
+        }
+        if (role == Role.None) { Join(map, now); return; }
+        if (Playing) {
+            Count();
+            if (stage == Stage.Loading) { stage = Stage.Fighting; changed = true; if (role == Role.Owner) CountPlayers(); }
+            if (role == Role.Owner) Own(now); else HelpOut(now);
+            var r = Judge.resultType;
+            if (r != ResultType.None && result == ResultType.None) { result = r; stage = Stage.Over; changed = true; Plugin.Out.LogInfo($"boss fight ends: {r}"); if (r == ResultType.Win) GetUp(); }
+        } else if (stage != Stage.Loading ? state is BattleState.None or BattleState.End : now - began > 30) {
+            Finish();
+            return;
+        }
+        Send();
+    }
+
+    void Begin(Role as_, int fightId, int monsters, int bg) {
+        role = as_; id = fightId; partyId = monsters; background = bg;
+        stage = Stage.Loading; result = ResultType.None;
+        last.Clear(); hits.Clear();
+        if (role == Role.Owner) { allies.Clear(); fight = null; }
+        seq = damage = size = standing = 0; players = 1;
+        endAt = 0; began = Time.unscaledTime; nextSend = 0; fallen = -100; synced = orphan = false;
+        hold = true; spoils = role == Role.Owner; state = BattleState.None;
+        Plugin.Out.LogInfo($"boss fight {monsters} as {role}");
+    }
+
+    void Finish() {
+        if (stage != Stage.Over) { stage = Stage.Over; result = ResultType.Escape; }
+        nextSend = 0;
+        Send();
+        finished = id;
+        role = Role.None;
+        hold = false; spoils = true;
+        allies.Clear();
+    }
+
+    void Join(FieldController map, float now) {
+        if (fight == null || fight.Id == finished || fight.Stage == Stage.Over || !Fresh(fight.Heard) || party.Loading || !progress.On) return;
+        if (joining) {
+            if (now - began < 10) return;
+            joining = false; // the battle never started
+            finished = fight.Id;
+            return;
+        }
+        if (!progress.Free || map == null) { Say($"{Name(fight.Owner)} is fighting a boss. You join as soon as you're free"); return; }
+        var monsters = MasterManager.Instance.GetData<MonsterParty>(fight.Party);
+        if (monsters == null) { finished = fight.Id; return; }
+        joining = true;
+        began = now;
+        Say($"Joining {Name(fight.Owner)}'s boss fight");
+        map.Last_Map_IMapEncounter_ExcuteEncount(monsters, fight.Background);
+    }
+
+    void Count() {
+        int n = 0, up = 0;
+        foreach (var u in Ours()) { n++; if (!Down(u)) up++; }
+        if (Time.unscaledTime - fallen < 0.5f) up = 0; // the game also counts petrified parties and the like as beaten
+        if (n != size || up != standing) changed = true;
+        size = n; standing = up;
+    }
+
+    /// Notices what this copy's own battle did to an enemy since the last frame.
+    int Changed(Unit k, int hp) {
+        int d = last.TryGetValue(k, out var was) ? hp - was : 0;
+        last[k] = hp;
+        if (d != 0) changed = true;
+        if (d < 0) damage -= d;
+        return d;
+    }
+
+    static void Show(BattleUnitData u, int change) {
+        if (change != 0) BattleUtility.CreateDamageView(u, Math.Abs(change), change > 0, false);
+    }
+
+    // ---- owner ----
+
+    void CountPlayers() {
+        foreach (var a in allies.Values) a.Counted = a.Id == id && Fresh(a.Heard);
+        players = 1 + allies.Values.Count(a => a.Counted);
+        Plugin.Out.LogInfo($"{players} players in this boss fight");
+    }
+
+    void Own(float now) {
+        foreach (var u in Enemies()) {
+            var p = u.BattleUnitDataInfo.Parameter;
+            var k = Key(u);
+            if (mode == Mode.Scaled && players > 1 && !last.ContainsKey(k)) { p.BaseMaxHp *= players; p.CurrentHP *= players; }
+            Changed(k, p.CurrentHP);
+        }
+        foreach (var a in allies.Values.Where(a => a.Counted && !Fresh(a.Heard)).ToList()) { a.Counted = false; Shrink(); }
+        // A script can end the fight in someone else's copy only, for example after the right Blitz.
+        var other = allies.Values.FirstOrDefault(a => a.Id == id && a.Result is ResultType.Win or ResultType.Forced or ResultType.ForcedOnSave);
+        hold = other != null || allies.Values.Any(a => a.Id == id && a.Stage != Stage.Over && Fresh(a.Heard) && (a.Standing > 0 || a.Stage == Stage.Loading));
+        if (other != null) End(other.Result, now, standing == 0 ? 1 : 4);
+    }
+
+    void Take(Ally a, List<Hit> got) {
+        var total = new Dictionary<Unit, int>();
+        foreach (var h in got.Where(h => h.Seq > a.Seq)) {
+            a.Seq = h.Seq;
+            changed = true;
+            total[h.On] = total.GetValueOrDefault(h.On) + h.Change;
+        }
+        if (total.Count == 0 || !Playing) return;
+        foreach (var u in Enemies()) {
+            var p = u.BattleUnitDataInfo.Parameter;
+            var k = Key(u);
+            if (!total.TryGetValue(k, out int change) || p.CurrentHP <= 0) continue;
+            Changed(k, p.CurrentHP);
+            Show(u, change);
+            last[k] = p.CurrentHP = Math.Clamp(p.CurrentHP + change, 0, p.BaseMaxHp); // the game notices 0 by itself
+        }
+    }
+
+    /// One player fewer: the boss gives up their share of its HP.
+    void Shrink() {
+        if (role != Role.Owner || players < 2) return;
+        players--;
+        if (mode != Mode.Scaled || !Playing) return;
+        foreach (var u in Enemies()) {
+            var p = u.BattleUnitDataInfo.Parameter;
+            var k = Key(u);
+            if (p.CurrentHP <= 0 || !last.ContainsKey(k)) continue;
+            p.BaseMaxHp = p.BaseMaxHp / (players + 1) * players;
+            last[k] = p.CurrentHP = Math.Max(1, (int)((long)p.CurrentHP * players / (players + 1)));
+        }
+        changed = true;
+    }
+
+    // ---- helper ----
+
+    void LostOwner() {
+        fight = null;
+        if (role != Role.Helper || orphan || stage == Stage.Over) return;
+        orphan = spoils = true;
+        Say("The player you were helping left. Finish the fight on your own");
+    }
+
+    void HelpOut(float now) {
+        if (fight != null && !Fresh(fight.Heard)) LostOwner();
+        bool sync = fight is { Stage: not Stage.Loading } && fight.Hp.Count > 0;
+        foreach (var u in Enemies()) {
+            var p = u.BattleUnitDataInfo.Parameter;
+            var k = Key(u);
+            int d = Changed(k, p.CurrentHP);
+            if (orphan) continue;
+            if (d != 0) hits.Add(new Hit(++seq, k, d));
+            if (!sync || !fight.Hp.TryGetValue(k, out var there)) continue;
+            if (p.BaseMaxHp != there.Max) p.BaseMaxHp = there.Max;
+            int want = Math.Clamp(there.Cur + hits.Where(h => h.On == k).Sum(h => h.Change), 0, there.Max);
+            if (want == p.CurrentHP || p.CurrentHP <= 0) continue;
+            if (synced) Show(u, want - p.CurrentHP);
+            last[k] = p.CurrentHP = want;
+        }
+        if (sync) synced = true;
+        if (orphan) { if (standing == 0) End(ResultType.Lose, now, 2); }
+        else if (fight?.Stage == Stage.Over) End(fight.Result, now, 2);
+    }
+
+    /// Ends this copy's battle the way it ended elsewhere, unless it gets there by itself first.
+    void End(ResultType how, float now, float patience) {
+        if (Judge.resultType != ResultType.None) return;
+        if (endAt == 0) { endAt = now + patience; return; }
+        if (now < endAt) return;
+        if (how == ResultType.Win && Enemies().Any(u => u.BattleUnitDataInfo.Parameter.CurrentHP > 0)) {
+            // Beating them properly is what earns the experience.
+            foreach (var u in Enemies()) { var p = u.BattleUnitDataInfo.Parameter; if (p.CurrentHP > 0) last[Key(u)] = p.CurrentHP = 0; }
+            endAt = now + 3;
+            return;
+        }
+        if (role == Role.Helper && how is not (ResultType.Win or ResultType.Forced or ResultType.ForcedOnSave)) {
+            // Only the owner faces a game over. Helpers go back to where they were.
+            GetUp();
+            how = ResultType.Escape;
+        }
+        hold = false;
+        Judge.resultType = how;
+        endAt = now + 5;
+    }
+
+    /// A party that fell while others fought on can't walk around with nobody standing.
+    static void GetUp() {
+        if (Ours().Any(u => !Down(u))) return;
+        var conditions = BattlePlugManager.Instance().BattleConditionController;
+        foreach (var u in Ours()) {
+            conditions.InterruptRemoveCondition(u, ConditionType.UnableFight);
+            u.BattleUnitDataInfo.Parameter.CurrentHP = 1;
+        }
+    }
+
+    // ---- on screen ----
+
+    void Say(string s) { if (toast != s) Plugin.Out.LogInfo(s); toast = s; toastUntil = Time.unscaledTime + 4; }
+    public string Toast => Time.unscaledTime < toastUntil ? toast : null;
+
+    public void OnGUI(Peers draw) {
+        if (role == Role.None || !Playing) return;
+        float y = 6;
+        void Line(string s) { draw.Label(new Rect(8, y, Screen.width, 28), s, TextAnchor.MiddleLeft); y += 34; }
+        if (toast != null && Time.unscaledTime < toastUntil) Line(toast);
+        foreach (var a in allies.Values.Where(a => a.Id == id))
+            Line(a.Stage == Stage.Loading ? $"{a.Name}: on the way" : a.Stage == Stage.Over ? $"{a.Name}: done" : a.Standing == 0 ? $"{a.Name}: down, {a.Damage:N0} damage" : $"{a.Name}: {a.Standing}/{a.Size} standing, {a.Damage:N0} damage");
+        if (standing == 0 && size > 0 && stage == Stage.Fighting && hold) Line("You are down, the others fight on");
+    }
+}

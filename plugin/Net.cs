@@ -31,7 +31,7 @@ class Msg {
 
 /// Keeps one connection to the server alive. No game calls happen on its threads.
 class Net {
-    const byte Version = 2;
+    const byte Version = 3;
     const int MaxEntries = 1000, MaxBody = 60000;
     readonly string host, room, password, name;
     readonly int port;
@@ -98,6 +98,7 @@ class Net {
                     writer.Join(2000);
                 }
             } catch (Exception e) {
+                if (status == "connected") Plugin.Out.LogWarning("connection lost: " + (e.InnerException ?? e).Message);
                 status = "offline: " + (e.InnerException ?? e).Message;
             }
             session++; // whatever we knew about other players is stale now

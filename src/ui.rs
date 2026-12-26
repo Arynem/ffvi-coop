@@ -86,6 +86,7 @@ fn parse(f: &Form, old: &Settings) -> Settings {
             })
             .collect(),
         stacked: get(f, "stacked") == "true",
+        bosses: get(f, "bosses").parse().unwrap_or(0),
         join: get(f, "join") == "true",
         address: get(f, "address").trim().into(),
         online: get(f, "online") == "true",
@@ -100,6 +101,7 @@ fn fields(s: &Settings) -> Form {
         ("prefix", s.prefix.clone()),
         ("proton", s.proton.clone()),
         ("stacked", s.stacked.to_string()),
+        ("bosses", s.bosses.to_string()),
         ("join", s.join.to_string()),
         ("address", s.address.clone()),
         ("online", s.online.to_string()),

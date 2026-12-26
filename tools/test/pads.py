@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two virtual Xbox 360 controllers for testing. Reads lines from a FIFO:
+"""Four virtual Xbox 360 controllers for testing. Reads lines from a FIFO:
    PAD BUTTON [SECONDS]   e.g. "1 a", "2 left 0.5"   (dpad and buttons)"""
 import fcntl, os, struct, sys, threading, time
 KEYS = dict(a=0x130, b=0x131, x=0x133, y=0x134, lb=0x136, rb=0x137, back=0x13a, start=0x13b)
@@ -20,7 +20,7 @@ def emit(fd, t, c, v): os.write(fd, struct.pack("<qqHHi", 0, 0, t, c, v) + struc
 def press(fd, b, sec):
     t, c, v = (3, *HATS[b]) if b in HATS else (1, KEYS[b], 1)
     emit(fd, t, c, v); time.sleep(sec); emit(fd, t, c, 0)
-pads = {str(n): make(n) for n in (1, 2)}
+pads = {str(n): make(n) for n in (1, 2, 3, 4)}
 fifo = sys.argv[1]
 if not os.path.exists(fifo): os.mkfifo(fifo)
 # Opened read-write so the FIFO never closes between writers and loses lines.

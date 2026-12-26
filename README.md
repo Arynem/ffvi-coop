@@ -5,8 +5,8 @@ Local split-screen and online co-op for **FINAL FANTASY VI Pixel Remaster** on S
 ![Two players in one room; one has just opened a chest](docs/split-screen.jpg)
 
 Each player gets their own window and controller. You see each other walk around, and you share story
-progress, chests, items, gil, espers and party members. **Battles are not shared:** each player
-fights their own.
+progress, chests, items, gil, espers and party members. **Boss battles are fought together**; in
+ordinary battles everyone fights on their own.
 
 | | |
 | --- | --- |
@@ -67,6 +67,24 @@ While you play, the launcher can add players, close windows and move them to ano
 
 ![The launcher during a game](docs/playing.png)
 
+## Boss battles
+
+When someone runs into a boss, everyone is pulled into the same fight, each with their own party and
+gear.
+
+![Two parties fighting one boss; a hit by one player shows on both screens](docs/boss.jpg)
+
+- The boss has one HP total that everybody wears down. By default it grows with the number of
+  players. The host can change this under **Boss battles** in the launcher: normal HP, or separate
+  fights.
+- The others' hits show up on the boss, and the top left corner shows how they are doing.
+- If your party falls, you wait while the others fight on. If anyone wins, everyone wins, and a fallen
+  party gets up with 1 HP.
+- If everyone falls, only the player who ran into the boss gets a game over. The others return to
+  where they were with 1 HP. If that player is the host, everyone moves to the save the host loads.
+- Someone who is busy, for example in another battle, joins as soon as they are free.
+- Gil and items the boss drops count once and are shared afterwards.
+
 ## Play online
 
 **Host:** tick **Let other computers join**, choose a password and press **Play**.
@@ -96,6 +114,10 @@ Online play has been tested between two copies on one computer, not yet between 
 
 - Two windows side by side on one monitor have borders, because the game keeps its 16:9 picture.
 - A story scene plays only for the player who triggers it. The others get its result.
+- In boss battles only the enemies' HP is shared. Each player's copy of the boss takes its own turns,
+  and effects such as Slow or Poison only count in the copy where they were cast. You can't heal or
+  revive another player's party.
+- Bosses are tested with a handful of the game's boss fights, not all of them.
 - Two players can each wear a copy of the same item.
 - On Windows, please report whether it works: nobody has played with it there yet.
 - Four players at once and controllers that aren't Xbox-compatible are untested.

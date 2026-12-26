@@ -70,7 +70,7 @@ class Progress {
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.25f;
         bool free = field != null && field.InputEnable && field.gameObject.activeInHierarchy && field.fieldPlayer != null
-            && field.fieldPlayer.gameObject.activeInHierarchy && !EventRunning();
+            && field.fieldPlayer.gameObject.activeInHierarchy && !EventRunning() && !Bosses.InBattle;
         if (!free) { freeSince = -1; return; }
         if (freeSince < 0) freeSince = Time.unscaledTime;
         if (Time.unscaledTime - freeSince < 0.7f || net.Status != "connected") return;
@@ -123,7 +123,8 @@ class Progress {
 
     static bool EventRunning() {
         var i = Integrator.Instance;
-        return i != null && i.isPlayerActStop;
+        // The game can leave the first one on after a battle although nothing is running any more.
+        return i != null && i.isPlayerActStop && i.working;
     }
 
     // ---- comparing ----
