@@ -50,7 +50,7 @@ class Bosses {
     Stage stage;
     ResultType result;
     byte me;
-    int id, partyId, background, players, seq, damage, finished, size, standing;
+    int id, partyId, background, players, seq, damage, finished, size, firstSize, standing;
     float began, nextSend, endAt, toastUntil;
     bool changed, synced, orphan, boss;
     string toast;
@@ -246,7 +246,7 @@ class Bosses {
         stage = Stage.Loading; result = ResultType.None;
         last.Clear(); hits.Clear();
         if (role == Role.Owner) { allies.Clear(); fight = null; }
-        seq = damage = size = standing = 0; players = 1;
+        seq = damage = size = firstSize = standing = 0; players = 1;
         endAt = 0; began = Time.unscaledTime; nextSend = 0; fallen = -100; synced = orphan = false;
         hold = true; spoils = role == Role.Owner; state = BattleState.None;
         Plugin.Out.LogInfo($"shared {(boss ? "boss" : "ordinary")} battle {monsters} as {role}");
@@ -315,6 +315,7 @@ class Bosses {
         if (Time.unscaledTime - fallen < 0.5f) up = 0; // the game also counts petrified parties and the like as beaten
         if (n != size || up != standing) changed = true;
         size = n; standing = up;
+        if (firstSize == 0) firstSize = n;
     }
 
     /// Notices what this copy's own battle did to an enemy since the last frame.
@@ -332,6 +333,10 @@ class Bosses {
     }
 
     // ---- owner ----
+
+    // Sabin joins this fight once its owner hits a weakened Vargas, and the story can't go on if that never happens.
+    const int VargasFight = 436, Vargas = 260;
+    bool Awaited => partyId == VargasFight && size > 0 && size <= firstSize;
 
     bool Tougher => boss && mode == Mode.Scaled;
 
@@ -352,7 +357,7 @@ class Bosses {
         // A script can end the fight in someone else's copy only, for example after the right Blitz.
         var other = allies.Values.FirstOrDefault(a => a.Id == id && a.Result is ResultType.Win or ResultType.Forced or ResultType.ForcedOnSave);
         hold = other != null || allies.Values.Any(a => a.Id == id && a.Stage != Stage.Over && Fresh(a.Heard) && (a.Standing > 0 || a.Stage == Stage.Loading));
-        if (other != null) End(other.Result, now, standing == 0 ? 1 : 4);
+        if (other != null && !Awaited) End(other.Result, now, standing == 0 ? 1 : 4);
     }
 
     void Take(Ally a, List<Hit> got) {
@@ -368,7 +373,8 @@ class Bosses {
             var k = Key(u);
             if (!total.TryGetValue(k, out int change) || p.CurrentHP <= 0) continue;
             Changed(k, p.CurrentHP);
-            last[k] = p.CurrentHP = Math.Clamp(p.CurrentHP + change, 0, p.BaseMaxHp); // the game notices 0 by itself
+            int least = Awaited && k.Monster == Vargas ? Math.Min(p.CurrentHP, p.BaseMaxHp / (Tougher ? players : 2)) : 0;
+            last[k] = p.CurrentHP = Math.Clamp(p.CurrentHP + change, least, p.BaseMaxHp); // the game notices 0 by itself
             Show(u, change);
         }
     }
