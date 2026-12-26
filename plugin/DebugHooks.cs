@@ -81,6 +81,17 @@ class DebugHooks {
             case "shared": return coop.Shared.Describe();
             case "free": { var f = coop.Controller; var i = Last.Interpreter.Integrator.Instance; return $"{f.GetIl2CppType().Name} input={f.InputEnable} active={f.gameObject.activeInHierarchy} player={f.fieldPlayer?.gameObject.activeInHierarchy} stop={i?.isPlayerActStop} working={i?.working} fieldScript={i?.isFieldScript} mapScript={i?.isMapScript} move={f.fieldPlayer?.moveState} all={string.Join(",", UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Map.FieldPlayerController>()).Select(x => x.GetIl2CppType().Name + ":" + x.Cast<Last.Map.FieldPlayerController>().InputEnable))}"; }
             case "warp": { var h = coop.Controller.eventHandle; var d = new Last.Map.LoadData(); d.NextMapData(int.Parse(a[1]), a.Length > 2 ? int.Parse(a[2]) : 1, Last.Map.ViewType.Normal); h.EventGotoMap(d, true, false); return "ok"; }
+            case "scene": { // enters a map with this scene, as the game's own scripts do
+                var h = coop.Controller.eventHandle; var d = new Last.Map.LoadData(); d.NextMapData(int.Parse(a[1]), a.Length > 3 ? int.Parse(a[3]) : 1, Last.Map.ViewType.Normal);
+                if (a.Length > 2) d.ScriptName = a[2];
+                h.EventGotoMap(d, true, false); return "ok";
+            }
+            case "core": { var i = Last.Interpreter.Integrator.Instance; var c = i.mainCore; return $"script={i.scriptName} reserved={i.reservedScript} pc={c?.pc} working={i.working} paused={i.isPauseScript} map={i.ChangeMapReady} msg={i.MessageReady} end={i.endCondition} puppets={i.IsPuppetCoreAlive()} skip={i.isSkipInitialize}"; }
+            case "consts": { var o = ""; foreach (var p in typeof(Serial.FF6.Management.SpcialFlagData).GetProperties(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)) if (p.PropertyType == typeof(int)) o += $"{p.Name}={p.GetValue(null)} "; return o + "switch=" + new Serial.FF6.Management.SpcialFlagData().CanPartySwitching(); }
+            case "noship": foreach (var t in UserDataManager.Instance().OwnedTransportationList) if (t.Id == int.Parse(a[1])) { t.SetDataStorageFlag(false); t.MapId = -1; t.Position = new Vector3(1000, 1000, 0); } return "ok";
+            case "getoff": Last.Interpreter.Instructions.SystemCall.Current.GetOffTransportationBackground(Last.Interpreter.Integrator.Instance.mainCore.Cast<Last.Interpreter.MainCore>()); return "ok";
+            case "script": return "" + coop.Controller.eventHandle.Cast<Last.Map.EventProcedure>().EventRunScript(a[1], null);
+            case "sflag": { var ds = Last.Interpreter.DataStorage.Instance; int i = (int.Parse(a[1]) - 1) * 256 + int.Parse(a[2]); return $"{(ds.scenario.bits[i / 32] >> (i % 32)) & 1} raw={i}"; }
             case "open": {
                 var b = UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<Last.Entity.Field.FieldTresureBox>()).Select(o => o.Cast<Last.Entity.Field.FieldTresureBox>()).First(x => x.tresureBoxProperty.FlagId == int.Parse(a[1]));
                 b.TakeAction(coop.Me); return "ok";
@@ -191,6 +202,23 @@ class DebugHooks {
                 var ci = ui.commandInputController;
                 return $"menu={ui.stateMachine?.Current} auto={ui.IsAuto} pause={ui.IsPause} show={ui.IsShow} waiting={ui.IsWaiting()} force={ui.IsForceWaiting()} input={(ci == null ? "none" : ci.gameObject.activeInHierarchy.ToString())} target={ui.SelectedTarget?.ownedCharacterData?.Name}";
             }
+            case "scripts": { // copies the game's map scripts to a local folder, to look up scenes
+                int n = 0;
+                foreach (var b in AssetBundle.GetAllLoadedAssetBundles_Native()) {
+                    if (!b.name.Contains("map_script")) continue;
+                    foreach (var o in b.LoadAllAssets(Il2CppInterop.Runtime.Il2CppType.Of<TextAsset>())) { var t = o.Cast<TextAsset>(); File.WriteAllText(a[1] + "/" + t.name + ".json", t.text); n++; }
+                }
+                return n + " scripts; bundles=" + string.Join(",", AssetBundle.GetAllLoadedAssetBundles_Native().Select(b => b.name).Where(x => x.Contains("script")));
+            }
+            case "maps": {
+                var mm = Last.Data.Master.MasterManager.Instance; var o = new System.Text.StringBuilder();
+                foreach (var kv in mm.GetList<Last.Data.Master.Map>()) { var m = kv.Value; o.Append($"{m.Id} {m.AssetName} script={m.ScriptId} area={m.AreaId} title={MessageManager.Instance.GetMessage(m.MapTitle)}\n"); }
+                foreach (var kv in mm.GetList<Last.Data.Master.Script>()) o.Append($"SCRIPT {kv.Value.Id} {kv.Value.ScriptName}\n");
+                return o.ToString();
+            }
+            case "run": { var i = Last.Interpreter.Integrator.Instance; if (a.Length > 2) { i.ReserveScript(a[1]); return "reserved"; } return "" + i.ChangeScript(a[1], false, false); }
+            case "corps": { var u = UserDataManager.Instance(); var o = $"active={u.CorpsSlotIndex}"; foreach (var kv in u.corpsSlots) o += $" [{kv.Key}: {string.Join(",", kv.Value.ToArray().Select(c => c.CharacterId))}]"; return o; }
+            case "rides": return string.Join("\n", UserDataManager.Instance().OwnedTransportationList.ToArray().Select(t => $"{t.Id} map={t.MapId} pos={t.Position} enable={t.Enable}"));
             case "watch": watch = Time.unscaledTime + float.Parse(a[1]); return "ok";
             case "near": return string.Join(" ", new byte[] { 0, 1, 2, 3 }.Select(i => $"{i}:{coop.Others.IsNear(i)}"));
             case "hps": return string.Join(" ", UserDataManager.Instance().corpsList.ToArray().Select(c => UserDataManager.Instance().OwnedCharacterList.ToArray().FirstOrDefault(o => o.Id == c.CharacterId)).Where(o => o != null).Select(o => $"{o.Name}={o.Parameter.CurrentHP}/{string.Join("+", o.Parameter.CurrentConditionList.ToArray().Select(x => x.Id))}"));

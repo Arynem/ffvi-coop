@@ -327,7 +327,8 @@ class Bosses {
     }
 
     static void Show(BattleUnitData u, int change) {
-        if (change != 0) BattleUtility.CreateDamageView(u, Math.Abs(change), change > 0, false);
+        // Several hits can arrive at once, but the game's numbers have only four digits and fail beyond that.
+        if (change != 0) BattleUtility.CreateDamageView(u, Math.Min(Math.Abs(change), 9999), change > 0, false);
     }
 
     // ---- owner ----
@@ -367,8 +368,8 @@ class Bosses {
             var k = Key(u);
             if (!total.TryGetValue(k, out int change) || p.CurrentHP <= 0) continue;
             Changed(k, p.CurrentHP);
-            Show(u, change);
             last[k] = p.CurrentHP = Math.Clamp(p.CurrentHP + change, 0, p.BaseMaxHp); // the game notices 0 by itself
+            Show(u, change);
         }
     }
 
@@ -411,8 +412,9 @@ class Bosses {
             if (p.BaseMaxHp != there.Max) p.BaseMaxHp = there.Max;
             int want = Math.Clamp(there.Cur + hits.Where(h => h.On == k).Sum(h => h.Change), 0, there.Max);
             if (want == p.CurrentHP || p.CurrentHP <= 0) continue;
-            if (synced) Show(u, want - p.CurrentHP);
+            int by = want - p.CurrentHP;
             last[k] = p.CurrentHP = want;
+            if (synced) Show(u, by);
         }
         if (sync) synced = true;
         if (orphan) { if (standing == 0) End(ResultType.Lose, now, 2); }

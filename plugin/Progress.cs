@@ -11,6 +11,7 @@ using Last.Management;
 using Last.Map;
 using Last.Message;
 using UnityEngine;
+using MoveState = Last.Entity.Field.FieldPlayerConstants.MoveState;
 
 namespace FfviCoop;
 
@@ -20,7 +21,7 @@ namespace FfviCoop;
 /// agreed state a few times a second. It only sends or applies anything while the player is walking
 /// around freely, so others receive whole events and nothing changes under a running one.
 class Progress {
-    const byte Scenario = 1, Treasure = 2, Variable = 3, Item = 10, Gil = 11, Esper = 12, Member = 20, Lineup = 21, Character = 22;
+    const byte Scenario = 1, Treasure = 2, Variable = 3, Airship = 4, Item = 10, Gil = 11, Esper = 12, Member = 20, Lineup = 21, Character = 22;
     enum Phase { Off, Asked, On }
 
     static int loads; // counts saves loaded and new games started
@@ -50,6 +51,14 @@ class Progress {
     public string Toast => Time.unscaledTime < toastUntil ? toast : null;
     public string Describe() => $"phase={phase} loads={loads} free={freeSince >= 0} story={Story} pending={pending.Count} agreed={agreed.Count} last={lastSent}";
     string lastSent = "";
+
+    // Flags about what one player is doing right now: the moogle defense, several parties at once, no touch, no menu.
+    static readonly HashSet<int> personal = new() { 553, 557, 558, 559 };
+    const int SwitchParties = 557, MoogleDefense = 553, WorldEnded = 297; // the game's SpcialFlagData names these
+    const int OldWorld = 1, NewWorld = 2, SolitaryHut = 191;
+
+    static bool Mine(byte cat, int idx) => cat == Scenario && personal.Contains(idx);
+    static bool Flag(int i) => (DataStorage.Instance.scenario.bits[i / 32] >> (i % 32) & 1) != 0;
 
     static bool Adds(byte cat) => cat is Item or Gil;
 
@@ -90,6 +99,7 @@ class Progress {
             && field.fieldPlayer.gameObject.activeInHierarchy && !Story && !Bosses.InBattle;
         if (!free) { freeSince = -1; return; }
         if (freeSince < 0) freeSince = Time.unscaledTime;
+        riding = field.fieldPlayer.moveState is not (MoveState.Walk or MoveState.Dush);
         if (Elsewhere || Time.unscaledTime - freeSince < 0.7f || net.Status != "connected") return;
 
         if (knownLoads != loads) {
@@ -156,7 +166,7 @@ class Progress {
             var bits = f.bits;
             for (int w = 0; w < bits.Length; w++) {
                 uint v = bits[w];
-                for (int b = 0; v != 0; b++, v >>= 1) if ((v & 1) != 0) now[(cat, w * 32 + b)] = 1;
+                for (int b = 0; v != 0; b++, v >>= 1) if ((v & 1) != 0 && !Mine(cat, w * 32 + b)) now[(cat, w * 32 + b)] = 1;
             }
         }
         Bits(Scenario, ds.scenario);
@@ -176,8 +186,14 @@ class Progress {
             int at = 0;
             foreach (var c in kv.Value) now[(Lineup, kv.Key * 100 + at++)] = c.CharacterId * 10 + (int)c.Id;
         }
+        // In the air it has no real place yet.
+        if (!riding) foreach (var t in user.OwnedTransportationList)
+            if (IsAirship(t.Id) && t.Enable && t.MapId is OldWorld or NewWorld) now[(Airship, t.Id)] = t.MapId << 20 | (int)t.Position.x << 10 | (int)t.Position.y;
         return now;
     }
+
+    static bool riding;
+    static bool IsAirship(int id) => id is 4 or 5; // the Blackjack and the Falcon; the rest are chocobos and the like
 
     static IEnumerable<OwnedCharacterData> Owned() {
         foreach (var c in UserDataManager.Instance().OwnedCharacterList) if (c != null) yield return c;
@@ -190,6 +206,8 @@ class Progress {
             int a = now.GetValueOrDefault(key), b = agreed.GetValueOrDefault(key);
             if (a != b) diff.Add(new Entry(key.Item1, key.Item2, Adds(key.Item1) ? a - b : a));
         }
+        // Everyone flies their own airship; only getting or losing one is news.
+        diff.RemoveAll(e => e.Cat == Airship && (riding || e.Val != 0 && agreed.GetValueOrDefault((Airship, e.Idx)) != 0));
         // Swapping people at will is personal; only share a line-up when who is available changed.
         if (!diff.Any(e => e.Cat == Member)) diff.RemoveAll(e => e.Cat == Lineup);
         else {
@@ -233,6 +251,7 @@ class Progress {
         foreach (var m in pending)
             foreach (var e in m.Entries) {
                 var k = (e.Cat, e.Idx);
+                if (Mine(e.Cat, e.Idx)) continue;
                 room[k] = m.Kind == Kind.Add ? Math.Max(0, room.GetValueOrDefault(k) + e.Val) : e.Val;
             }
         pending.Clear();
@@ -244,6 +263,7 @@ class Progress {
         foreach (var k in room.Keys.Union(mine.Keys)) {
             int want = room.GetValueOrDefault(k), have = mine.GetValueOrDefault(k);
             if (k.Item1 == Member && want == 0) continue; // never delete someone's character
+            if (k.Item1 == Airship && (want == 0 || have != 0)) continue;
             if (want != have) fix.Add(new Entry(k.Item1, k.Item2, Adds(k.Item1) ? want - have : want));
         }
         if (!fix.Any(e => e.Cat == Member)) fix.RemoveAll(e => e.Cat == Lineup);
@@ -260,10 +280,13 @@ class Progress {
         var ds = DataStorage.Instance;
         var user = UserDataManager.Instance();
         var items = new OwnedItemClient();
-        bool chests = false, party = false;
+        bool chests = false, party = false, before = Flag(WorldEnded);
+        var lineup = new int[4];
+        bool gotLineup = false, joined = false;
         // Characters must exist before a line-up can mention them.
         foreach (var e in changes.OrderBy(e => e.Cat == Lineup)) {
             try {
+                if (Mine(e.Cat, e.Idx)) continue; // from a version that still shared these
                 switch (e.Cat) {
                     case Scenario: SetBit(ds.scenario, e); break;
                     case Treasure: SetBit(ds.treasure, e); chests = true; break;
@@ -279,19 +302,67 @@ class Progress {
                         break;
                     case Gil: if (e.Val > 0) items.AddGil(e.Val); else items.RemoveGil(Math.Min(-e.Val, user.OwendGil)); break;
                     case Esper: if (e.Val != 0) items.AddMagicStone(e.Idx); else items.RemoveMagicStone(e.Idx); break;
-                    case Member: party |= SetMember(e.Idx, e.Val); break;
-                    case Lineup:
-                        var id = e.Val % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front;
-                        if (e.Val / 10 == 0 || Owned().Any(c => c.Id == e.Val / 10))
-                            CorpsClient.Instance().SetSlot((UserDataManager.CorpsSlot)(e.Idx / 100), e.Idx % 100, e.Val / 10, id);
-                        party = true;
+                    case Member:
+                        bool had = Owned().Any(c => c.Id == e.Idx && c.IsEnableCorps);
+                        party |= SetMember(e.Idx, e.Val);
+                        joined |= e.Val == 2 && !had;
                         break;
+                    case Lineup: if (e.Idx is >= 0 and < 4) { lineup[e.Idx] = e.Val; gotLineup = true; } break;
+                    case Airship: if (e.Val != 0) Park(e.Idx, e.Val, field.mapHandle?.TryCast<FieldController>()); break;
                 }
             } catch (Exception x) { Plugin.Out.LogError($"could not apply {e}: {x}"); }
         }
+        bool ended = !before && Flag(WorldEnded);
+        if (gotLineup || party) party = Regroup(gotLineup ? lineup : null, joined, ended);
         if (chests) OpenChests();
         if (party) field.mapHandle?.TryCast<FieldController>()?.ChangeAssetOfPlayer(false);
+        if (ended) FollowToNewWorld(field);
         if (changes.Count > 0) lastSent = "got " + string.Join(" ", changes.Take(12).Select(e => $"{e.Cat}:{e.Idx}={e.Val}"));
+    }
+
+    /// Takes over a line-up when somebody new has joined. When people only left, everyone keeps the rest of their own party.
+    /// So does someone leading several parties at once, as long as the one they control has anybody left in it.
+    static bool Regroup(int[] lineup, bool joined, bool always) {
+        var user = UserDataManager.Instance();
+        var corps = CorpsClient.Instance();
+        bool Here(int id) => id != 0 && Owned().Any(c => c.Id == id && c.IsEnableCorps);
+        int Size(int slot) => user.corpsSlots.TryGetValue(slot, out var l) ? l.ToArray().Count(c => Here(c.CharacterId)) : 0;
+        void Put(int slot, int at, int who) => corps.SetSlot((UserDataManager.CorpsSlot)slot, at, who / 10, who % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front);
+        int active = user.CorpsSlotIndex;
+        bool several = Flag(SwitchParties) && Enumerable.Range(0, 3).Count(i => Size(i) > 0) > 1;
+        if ((several || !joined) && !always && Size(active) > 0) {
+            for (int slot = 0; slot < 3; slot++) {
+                var now = user.corpsSlots[slot].ToArray();
+                for (int at = 0; at < now.Length; at++) if (now[at].CharacterId != 0 && !Here(now[at].CharacterId)) Put(slot, at, 0);
+            }
+        } else {
+            if (lineup == null || !lineup.Any(v => Here(v / 10))) return true;
+            for (int slot = 0; slot < 3; slot++)
+                for (int at = 0; at < 4; at++) Put(slot, at, slot == active && Here(lineup[at] / 10) ? lineup[at] : 0);
+        }
+        // Switching to a party with nobody in it leaves the screen black for good.
+        if (Enumerable.Range(0, 3).Count(i => Size(i) > 0) < 2) foreach (int f in new[] { SwitchParties, MoogleDefense }) SetBit(DataStorage.Instance.scenario, new Entry(Scenario, f, 0));
+        return true;
+    }
+
+    static void Park(int id, int where, FieldController map) {
+        foreach (var t in UserDataManager.Instance().OwnedTransportationList) {
+            if (t.Id != id || t.Enable && t.MapId is OldWorld or NewWorld) continue;
+            t.MapId = where >> 20;
+            t.Position = new Vector3(where >> 10 & 1023, where & 1023, 349);
+            t.SetDataStorageFlag(true);
+            map?.TransportationDownloadData(false); // the running map keeps its own copy, and would put that back later
+        }
+    }
+
+    /// The old world is gone, so nobody can stay there. Everyone wakes up where that part of the story starts.
+    void FollowToNewWorld(FieldPlayerController field) {
+        // An airship would otherwise come along, right into the house.
+        if (riding) Last.Interpreter.Instructions.SystemCall.Current.GetOffTransportationBackground(Integrator.Instance.mainCore.Cast<MainCore>());
+        var to = new LoadData();
+        to.NextMapData(SolitaryHut, 1, ViewType.Normal);
+        field.eventHandle.EventGotoMap(to, false, false);
+        Say("The world has changed. You wake up on a lonely island");
     }
 
     static void SetBit(DataStorage.Flags f, Entry e) {
