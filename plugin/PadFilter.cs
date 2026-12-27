@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using BepInEx.Unity.IL2CPP.Hook;
 
 namespace FfviCoop;
@@ -28,10 +29,10 @@ class PadFilter {
     readonly int[] held = new int[Slots];
     readonly (long at, int buttons)[] press = new (long, int)[Slots]; // not yet known to be someone's
     readonly Queue<(long at, int buttons)> mine = new();
-    Call read;
+    volatile Call read;
     volatile int slot = -1;
     volatile bool quiet; // hide the claiming press from the game until it is released
-    bool keyboard;
+    volatile bool keyboard;
 
     /// Set to make the game believe a button is being tapped.
     public volatile bool Tap;
@@ -50,17 +51,32 @@ class PadFilter {
     public string Describe() => $"slot={slot} keyboard={keyboard} connected={string.Join("", Array.ConvertAll(connected, t => t ? 1 : 0))} hooks={string.Join(",", hooked)}";
 
     public void UseKeyboard() {
-        if (!Asking) return;
-        keyboard = true;
-        session.Report("keyboard");
+        lock (mine) {
+            if (!Asking) return;
+            keyboard = true;
+            session.Report("keyboard");
+        }
     }
 
-    /// Call every frame.
-    public void Update() {
-        if (read == null) return;
+    // Copies recognise each other's presses by their time. The game can stand still for much longer than that while
+    // it loads, so this must not wait for it: someone else's press would look like a new one and be claimed.
+    public void Start() {
+        if (watching || read == null) return;
+        watching = true;
+        new Thread(() => {
+            while (true) {
+                try { lock (mine) Watch(); } catch (Exception e) { Plugin.Out.LogWarning("could not check the controllers: " + e.Message); Thread.Sleep(1000); }
+                Thread.Sleep(8);
+            }
+        }) { IsBackground = true, Name = "Controllers" }.Start();
+    }
+    bool watching;
+
+    void Watch() {
         long now = Environment.TickCount64;
         for (int i = 0; i < Slots; i++) {
             int buttons = Buttons(i);
+            if (!connected[i] && buttons > 0) held[i] = buttons; // it was down before we looked, so who knows since when
             connected[i] = buttons >= 0;
             if (!connected[i] && slot == i && ask) { slot = -1; mine.Clear(); session.Report("new"); } // unplugged: ask again
             int fresh = buttons < 0 ? 0 : buttons & ~held[i];

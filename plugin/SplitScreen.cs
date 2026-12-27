@@ -36,7 +36,7 @@ filter.Asking ? $"{cfg.Name}: press a button on your controller\nor Enter to use
     public void Update() {
         session.Update();
         if (session.Closing) { Application.Quit(); return; }
-        filter.Update();
+        filter.Start();
         if (Application.isFocused && Keyboard.current != null && Keyboard.current.enterKey.wasPressedThisFrame) filter.UseKeyboard();
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.5f; // the game and hot-plugging both undo our settings now and then

@@ -90,6 +90,19 @@ class DebugHooks {
             case "consts": { var o = ""; foreach (var p in typeof(Serial.FF6.Management.SpcialFlagData).GetProperties(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)) if (p.PropertyType == typeof(int)) o += $"{p.Name}={p.GetValue(null)} "; return o + "switch=" + new Serial.FF6.Management.SpcialFlagData().CanPartySwitching(); }
             case "noship": foreach (var t in UserDataManager.Instance().OwnedTransportationList) if (t.Id == int.Parse(a[1])) { t.SetDataStorageFlag(false); t.MapId = -1; t.Position = new Vector3(1000, 1000, 0); } return "ok";
             case "getoff": Last.Interpreter.Instructions.SystemCall.Current.GetOffTransportationBackground(Last.Interpreter.Integrator.Instance.mainCore.Cast<Last.Interpreter.MainCore>()); return "ok";
+            case "act": { // makes these scenes known on every map, then starts the first one the way touching somebody does
+                var store = coop.Controller.mapHandle.TryCast<Last.Map.FieldController>().mapManager.residentScriptData; int n = 0;
+                foreach (var name in a.Skip(1)) {
+                    if (store.scriptList.ContainsKey(name)) continue;
+                    var t = new TextAsset(TextAsset.CreateOptions.CreateNativeObject, File.ReadAllText(dir + "/../../scripts/" + name + ".json").Replace("\"TreasureBox\"", "\"Nop\"")); // no chest here
+                    t.name = name; t.hideFlags = HideFlags.HideAndDontSave; UnityEngine.Object.DontDestroyOnLoad(t);
+                    store.SetScript(name, t, "map_script", name, false); n++;
+                }
+                Last.Interpreter.Integrator.Instance.CancelReservedScript();
+                var by = coop.Controller.eventHandle.Cast<Last.Map.EventProcedure>().CreateActionScript(); by.scriptName = a[1]; by.endChangeState = true;
+                var g = Last.Interpreter.Integrator.Instance; g.SetScriptName(a[1]); by.ChangeStateOfStartScript();
+                return $"{g.Execute(store.GetScript(a[1]).text.TrimStart((char)0xFEFF), by.Cast<Last.Interpreter.ICallbacks>(), true)} loaded {n}";
+            }
             case "script": return "" + coop.Controller.eventHandle.Cast<Last.Map.EventProcedure>().EventRunScript(a[1], null);
             case "sflag": { var ds = Last.Interpreter.DataStorage.Instance; int i = (int.Parse(a[1]) - 1) * 256 + int.Parse(a[2]); return $"{(ds.scenario.bits[i / 32] >> (i % 32)) & 1} raw={i}"; }
             case "open": {
@@ -180,6 +193,27 @@ class DebugHooks {
                 var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
                 var c = Party.Find<Last.Battle.BattleController>();
                 return $"party={b.MonsterParty?.Id} state={c?.stateMachine?.Current} result={b.BattleEndJugment.resultType} " + string.Join(" ", b.GetPlayerUnits().Select(u => $"P[{u.GetOwnedCharacterData()?.Name} {u.BattleUnitDataInfo.Parameter.CurrentHP}]").Concat(b.GetEnemyUnits().Select(u => $"E[{u.UniqueId} m{u.GetMonster().Id} {u.BattleUnitDataInfo.Parameter.CurrentHP}/{u.BattleUnitDataInfo.Parameter.ConfirmedMaxHp()} base={u.BattleUnitDataInfo.Parameter.BaseMaxHp} dead={Last.Battle.BattleUtility.IsNotFight(u)}]")).Concat(b.GetDustEnemyUnits().Select(u => $"D[{u.UniqueId} m{u.GetMonster().Id}]")));
+            }
+            case "texts": return string.Join("\n", UnityEngine.Object.FindObjectsOfType(Il2CppInterop.Runtime.Il2CppType.Of<UnityEngine.UI.Text>()).Select(o => o.Cast<UnityEngine.UI.Text>()).Where(t => t.text.Length > 2 && (a.Length < 2 || t.text.Contains(string.Join(" ", a.Skip(1))))).Select(t => { var o = ""; for (var x = t.transform; x != null; x = x.parent) o = "/" + x.name + o; return $"{t.text.Replace("\n", " ")} <- {o}"; }));
+            case "lineup": { // who walks in this copy's own party
+                for (int at = 0; at < 4; at++) CorpsClient.Instance().SetSlot(UserDataManager.CorpsSlot.Slot1, at, at + 1 < a.Length ? int.Parse(a[at + 1]) : 0, Last.Defaine.User.CorpsId.Front);
+                return "ok";
+            }
+            case "speed": Time.timeScale = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); return "ok";
+            case "units": { // enemies: uid,monster,hp,max,gone
+                var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
+                return $"{b.MonsterParty?.Id} {b.BattleEndJugment.resultType} " + string.Join(" ", b.GetEnemyUnits().Select(u => $"{u.UniqueId},{u.GetMonster().Id},{u.BattleUnitDataInfo.Parameter.CurrentHP},{u.BattleUnitDataInfo.Parameter.BaseMaxHp},{(Last.Battle.BattleUtility.IsNotFight(u) ? 1 : 0)}"));
+            }
+            case "judge": { // why a battle does or doesn't end
+                var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
+                var x = b.BattleActExection; var j = b.BattleEndJugment; var d = x.InStagingBattleActData;
+                string Act(Last.Battle.BattleActData q) => q == null ? "-" : $"{(q.AttackUnitData?.TryCast<Last.Battle.BattleEnemyData>() is { } e ? "E" + e.UniqueId : "P")}:cmd{q.Command?.Id}:{q.CurrentActType}:hp{q.AttackUnitData?.BattleUnitDataInfo.Parameter.CurrentHP}";
+                return $"judge={j.resultType} enabled={j.isEnabled} type={j.CurrentEndJugmentType} act={x.nowState} staging={Act(d)} stack={string.Join(" ", x.BattleActDataStack.ToArray().Select(Act))} interrupt={string.Join(" ", x.BattleActDataStackInterrupt.ToArray().Select(Act))} stop={x.isStopStartAct} blank={x.isBlank} timestop={b.ElapsedTimeStop} scale={Time.timeScale}\n"
+                    + string.Join("\n", b.GetEnemyUnits().Select(u => $"{u.UniqueId} m{u.GetMonster().Id} hp{u.BattleUnitDataInfo.Parameter.CurrentHP} notfight={Last.Battle.BattleUtility.IsNotFight(u)} ends={Last.Systems.ConditionUtility.IsBattleEndByUnit(u.BattleUnitDataInfo.Parameter)} final={x.IsStackActFinalByUnit(u)} cond=" + string.Join(",", u.BattleUnitDataInfo.Parameter.CurrentConditionList.ToArray().Select(c => c.Id))));
+            }
+            case "cut": { // takes this percentage of their full HP from every enemy, but leaves at least a[2]
+                foreach (var u in Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()) { var q = u.BattleUnitDataInfo.Parameter; int least = int.Parse(a[2]); if (q.CurrentHP > least) q.CurrentHP = Math.Max(least, q.CurrentHP - q.BaseMaxHp * int.Parse(a[1]) / 100); }
+                return "ok";
             }
             case "ehp": { var u = Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()[int.Parse(a[1])]; u.BattleUnitDataInfo.Parameter.CurrentHP = int.Parse(a[2]); Last.Battle.BattleUtility.CreateDamageView(u, 1234, false, false); return "ok"; }
             case "ecol": Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(Last.Battle.BattlePlugManager.Instance().GetEnemyUnits()[int.Parse(a[1])], (Last.Defaine.ConditionType)int.Parse(a[2])); return "ok";

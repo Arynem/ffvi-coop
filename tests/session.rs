@@ -136,9 +136,9 @@ fn host_reload_replaces_progress_and_tells_guests() {
     assert_eq!(next(&mut guest), Msg::SnapshotEnd);
 
     say(&mut host, Msg::Reset);
+    assert_eq!(next(&mut host), Msg::Seed); // the server knows about the new save, the guest hasn't read about it yet
     say(&mut guest, set(9, 9)); // still the old save: must not leak into the new one
     assert_eq!(next(&mut guest), Msg::HostLoaded);
-    assert_eq!(next(&mut host), Msg::Seed);
     say(&mut guest, Msg::Want);
     say(&mut guest, Msg::Ping);
     assert_eq!(next(&mut guest), Msg::Pong);

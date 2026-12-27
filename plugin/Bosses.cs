@@ -6,6 +6,7 @@ using HarmonyLib;
 using Last.Battle;
 using Last.Data.Master;
 using Last.Defaine;
+using Last.Interpreter;
 using Last.Management;
 using Last.Map;
 using Last.UI;
@@ -67,7 +68,7 @@ class Bosses {
     /// until something is loaded. A battle that never appears stops counting.
     public static bool InBattle => state is not (BattleState.None or BattleState.End) || Time.unscaledTime - engaged < 20 || beaten == Progress.Loads;
 
-    public Bosses(Net n, Progress p, Party g, Peers near, Settings c) { net = n; progress = p; party = g; peers = near; host = c.Host; mode = c.Bosses; share = c.Battles; }
+    public Bosses(Net n, Progress p, Party g, Peers near, Settings c) { self = this; net = n; progress = p; party = g; peers = near; host = c.Host; mode = c.Bosses; share = c.Battles; }
 
     static bool Playing => state == BattleState.Play && BattlePlugManager.Instance()?.IsBattle() == true;
     static BattleEndJugment Judge => BattlePlugManager.Instance().BattleEndJugment;
@@ -113,6 +114,66 @@ class Bosses {
     static class DropGil { static void Postfix(ref int __result) { if (!spoils) __result = 0; } }
     [HarmonyPatch(typeof(BattleAddExpPlug), nameof(BattleAddExpPlug.GetGil))]
     static class Gil { static void Postfix(ref int __result) { if (!spoils) __result = 0; } }
+
+    // Enemies' scripts compare HP with fixed numbers, such as when to flee or change tactics. With more players
+    // an enemy has more HP, so those numbers have to grow with it.
+    [HarmonyPatch(typeof(Last.Interpreter.Instructions.BattleAI), nameof(Last.Interpreter.Instructions.BattleAI.IsCheckHp))]
+    static class HpChecks {
+        static void Prefix(BattleAICore bc, ref int __state) {
+            __state = bc.op.iValues[0];
+            int times = Times();
+            if (times > 1) bc.op.iValues[0] = __state * times;
+        }
+        static void Postfix(BattleAICore bc, int __state, int __result) {
+#if DEBUG_HOOKS
+            string say = $"HPCHECK {__state} -> {bc.op.iValues[0]} next={__result} hp={string.Join(",", Playing ? Enemies().Select(u => u.BattleUnitDataInfo.Parameter.CurrentHP) : new int[0])}";
+            if (say != said) Plugin.Out.LogInfo(said = say);
+#endif
+            bc.op.iValues[0] = __state;
+        }
+#if DEBUG_HOOKS
+        static string said;
+#endif
+    }
+    // Deathgaze remembers its HP from one fight to the next. What is saved has to make sense for any number of players.
+    [HarmonyPatch(typeof(Last.Interpreter.Instructions.SystemCall.Current), nameof(Last.Interpreter.Instructions.SystemCall.Current.MemoryDeathgazeHP))]
+    static class RememberHp {
+        static void Prefix(ref Dictionary<Unit, int> __state) {
+            int times = Times();
+            if (times < 2) return;
+            __state = new();
+            foreach (var u in Enemies()) { var p = u.BattleUnitDataInfo.Parameter; __state[Key(u)] = p.CurrentHP; p.CurrentHP = (p.CurrentHP + times - 1) / times; }
+        }
+        static void Postfix(Dictionary<Unit, int> __state) {
+            if (__state != null) foreach (var u in Enemies()) if (__state.TryGetValue(Key(u), out int hp)) u.BattleUnitDataInfo.Parameter.CurrentHP = hp;
+        }
+    }
+    [HarmonyPatch(typeof(Last.Interpreter.Instructions.SystemCall.Current), nameof(Last.Interpreter.Instructions.SystemCall.Current.SetDeathgazeHP))]
+    static class RecallHp {
+        static void Postfix() {
+            if (role == Role.None) return;
+            int times = Times();
+            foreach (var u in Enemies()) {
+                var p = u.BattleUnitDataInfo.Parameter;
+                if (times > 1) p.CurrentHP = Math.Min(p.CurrentHP * times, p.BaseMaxHp);
+                if (self.last.ContainsKey(Key(u))) self.last[Key(u)] = p.CurrentHP; // nobody hit it
+            }
+        }
+    }
+    static Bosses self;
+
+    /// How many times their usual HP the enemies have.
+    static int Times() {
+        if (role == Role.None || !Playing) return 1;
+        int most = 1;
+        foreach (var u in Enemies()) if (u.GetMonster().Hp > 0) most = Math.Max(most, u.BattleUnitDataInfo.Parameter.BaseMaxHp / u.GetMonster().Hp);
+        return most;
+    }
+
+    // Battles nobody else can join. Terra's flashback, Kefka and the espers, and Kefka's duel in Thamasa play by
+    // themselves, and the flashback would leave its yellow tint behind. Terra alone can't hurt Humbaba and has to
+    // fall for the story to go on, which would never happen with others still standing.
+    static readonly int[] Alone = { 486, 454, 392, 421 };
 
     static bool HasBoss(int partyId) {
         var all = MasterManager.Instance;
@@ -221,7 +282,7 @@ class Bosses {
         if (started is var (p, b, isBoss)) {
             started = null;
             if (joining) { joining = false; Begin(Role.Helper, fight.Id, fight.Party, fight.Background, fight.Boss); }
-            else if ((isBoss ? mode != Mode.Apart : share != Share.Off) && names.Count > 0 && net.Status == "connected" && progress.On) {
+            else if (!Alone.Contains(p) && (isBoss ? mode != Mode.Apart : share != Share.Off) && names.Count > 0 && net.Status == "connected" && progress.On) {
                 Begin(Role.Owner, new System.Random().Next(1, int.MaxValue), p, b, isBoss);
                 if (isBoss) Say("Boss! The others are on their way");
             }
@@ -258,6 +319,9 @@ class Bosses {
         nextSend = 0;
         Send();
         finished = id;
+        // An enemy that fell while talking never gets to put its text box away, and it would stay on the map.
+        // The owner's story takes care of that by itself, and may already be saying something else.
+        if (role == Role.Helper && Last.Message.MessageWindowManager.Instance is { } box && box.IsOpen()) box.Close();
         role = Role.None;
         hold = false; spoils = true;
         allies.Clear();
@@ -334,9 +398,11 @@ class Bosses {
 
     // ---- owner ----
 
-    // Sabin joins this fight once its owner hits a weakened Vargas, and the story can't go on if that never happens.
-    const int VargasFight = 436, Vargas = 260;
-    bool Awaited => partyId == VargasFight && size > 0 && size <= firstSize;
+    // Somebody joins these fights once their owner hits the weakened enemy: Sabin against Vargas, Relm against Ultros.
+    // The owner has to see that; after Vargas the story can't even go on without it.
+    const int VargasFight = 436;
+    static readonly Dictionary<int, int> Arrivals = new() { [VargasFight] = 260, [476] = 303 };
+    bool Awaited => Arrivals.ContainsKey(partyId) && size > 0 && size <= firstSize;
 
     bool Tougher => boss && mode == Mode.Scaled;
 
@@ -357,7 +423,7 @@ class Bosses {
         // A script can end the fight in someone else's copy only, for example after the right Blitz.
         var other = allies.Values.FirstOrDefault(a => a.Id == id && a.Result is ResultType.Win or ResultType.Forced or ResultType.ForcedOnSave);
         hold = other != null || allies.Values.Any(a => a.Id == id && a.Stage != Stage.Over && Fresh(a.Heard) && (a.Standing > 0 || a.Stage == Stage.Loading));
-        if (other != null && !Awaited) End(other.Result, now, standing == 0 ? 1 : 4);
+        if (other != null && !(Awaited && partyId == VargasFight)) End(other.Result, now, Awaited && standing > 0 ? 60 : standing == 0 ? 1 : 4);
     }
 
     void Take(Ally a, List<Hit> got) {
@@ -373,7 +439,7 @@ class Bosses {
             var k = Key(u);
             if (!total.TryGetValue(k, out int change) || p.CurrentHP <= 0) continue;
             Changed(k, p.CurrentHP);
-            int least = Awaited && k.Monster == Vargas ? Math.Min(p.CurrentHP, p.BaseMaxHp / (Tougher ? players : 2)) : 0;
+            int least = Awaited && k.Monster == Arrivals[partyId] ? Math.Min(p.CurrentHP, p.BaseMaxHp / (Tougher ? players : 2)) : 0;
             last[k] = p.CurrentHP = Math.Clamp(p.CurrentHP + change, least, p.BaseMaxHp); // the game notices 0 by itself
             Show(u, change);
         }
