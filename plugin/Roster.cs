@@ -172,6 +172,7 @@ class Roster {
 
     /// The story gave us somebody, or took them away.
     void SetAvailable(int id, bool on) {
+        if (id is >= 6 and <= 15) return; // moogles, who only ever fight in the defense of Terra
         if (!(on ? available.Add(id) : available.Remove(id))) return;
         if (told) Plugin.Out.LogInfo($"{NameOf(id)} {(on ? "is there to play" : "has left")}");
         changed = true;
