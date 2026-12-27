@@ -1,6 +1,6 @@
 [package]
 name = "ffvi-coop"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Launcher and session server for an FFVI Pixel Remaster co-op mod"
 

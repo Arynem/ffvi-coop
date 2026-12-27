@@ -46,6 +46,8 @@ class Peers {
         }
     }
 
+    public string NameOf(byte id) => peers.TryGetValue(id, out var p) && p.Name != "" ? p.Name : "Someone";
+
     Peer Get(byte id) => peers.TryGetValue(id, out var p) ? p : peers[id] = new Peer();
 
     /// Within about one screen of us, on the same map.
@@ -185,7 +187,7 @@ class Peers {
     }
 
     public void Label(Rect r, string text, TextAnchor anchor) {
-        style ??= new GUIStyle { fontStyle = FontStyle.Bold };
+        style ??= new GUIStyle { fontStyle = FontStyle.Bold, richText = false };
         style.fontSize = Mathf.Max(13, Screen.height / 45);
         style.alignment = anchor;
         style.normal.textColor = Color.black;

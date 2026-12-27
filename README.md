@@ -141,6 +141,15 @@ is on, and you join once you're done.
 - When one player gets an airship, everyone gets one, parked where the first player lands.
 - When the world changes for one player, it changes for everyone: you all wake up in the same place.
 
+## Chat
+
+Press **T** on the keyboard to write to the other players, **Enter** to send it and **Esc** to drop it. It works
+anywhere, also in battles and menus. The game doesn't stop while you write, but your character ignores your keys and
+your controller until you're done.
+
+On one computer, the keyboard goes to the window you clicked last. Players with a controller can click their own
+window and write there too.
+
 ## Play online
 
 **Host:** tick **Let other computers join**, choose a password and press **Play**.

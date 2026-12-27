@@ -115,6 +115,8 @@ class Net {
 
     public void Send(Kind k) => Send(Frame(k, _ => { }));
 
+    public void SendChat(string text) => Send(Frame(Kind.Chat, w => Str(w, text)));
+
     public void SendState(PeerState s) => Send(Frame(Kind.State, w => {
         w.Write(s.Map); w.Write(s.X); w.Write(s.Y); w.Write(s.Z); w.Write(s.Flip); Str(w, s.Sprite);
     }));

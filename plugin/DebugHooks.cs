@@ -57,8 +57,13 @@ class DebugHooks {
         foreach (var kv in d) yield return kv.Value;
     }
 
+    [System.Runtime.InteropServices.DllImport("user32")] static extern void keybd_event(byte key, byte scan, uint flags, nint extra);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern uint MapVirtualKeyW(uint code, uint kind);
+
     string Run(string[] a) {
         switch (a[0]) {
+            case "chat": return coop.Chat.Test(a);
+            case "typed": new System.Threading.Thread(() => { foreach (var k in a.Skip(1)) { byte v = byte.Parse(k.TrimStart('+')); bool shift = k[0] == '+'; if (shift) keybd_event(16, 42, 0, 0); keybd_event(v, (byte)MapVirtualKeyW(v, 0), 0, 0); System.Threading.Thread.Sleep(45); keybd_event(v, (byte)MapVirtualKeyW(v, 0), 2, 0); if (shift) keybd_event(16, 42, 2, 0); System.Threading.Thread.Sleep(30); } }).Start(); return "ok";
             case "slots": return string.Join("\n", SaveSlotManager.Instance().SaveSlotDataList.ToArray().Where(s => s != null && s.IsSuccess).Select(s => $"slot {s.Id} {s.CurrentArea} {s.CurrentLocation} {s.TimeStamp}"));
             case "load": {
                 var m = SaveSlotManager.Instance();

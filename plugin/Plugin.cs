@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace FfviCoop;
 
-[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.4.0")]
+[BepInPlugin("ffvi.coop", "FFVI Co-op", "0.4.1")]
 public class Plugin : BasePlugin {
     internal static ManualLogSource Out;
     internal static Settings Cfg;
@@ -68,6 +68,7 @@ public class Coop : MonoBehaviour {
     Party party;
     Bosses bosses;
     Roster roster;
+    Chat chat;
     GUIStyle coverStyle;
     SplitScreen split;
     internal static string Blocked;
@@ -85,12 +86,13 @@ public class Coop : MonoBehaviour {
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Party Party => party;
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Bosses Bosses => bosses;
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Roster Roster => roster;
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Chat Chat => chat;
     internal string Status => net?.Status ?? "co-op off";
 
     void Awake() {
         var c = Plugin.Cfg;
         if (c.Server != "") net = new Net(c.Server, c.Room, c.Password, c.Name);
-        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, peers, c); roster = new Roster(net, progress, c); }
+        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, peers, c); roster = new Roster(net, progress, c); chat = new Chat(net, peers, c.Name); }
         if (c.Session != "") split = new SplitScreen(c);
         Application.runInBackground = true;
 #if DEBUG_HOOKS
@@ -127,14 +129,15 @@ public class Coop : MonoBehaviour {
             if (c != null && (controller == null || c.InputEnable || c == Bosses.Held || c == Roster.Held)) controller = c;
         while (net.Poll(out var m, out var reset)) {
             if (reset) { peers.Clear(); progress.Disconnected(); party.Disconnected(); bosses.Disconnected(); roster.Disconnected(); }
-            else { peers.Handle(m); progress.Handle(m); party.Handle(m); bosses.Handle(m); roster.Handle(m); }
+            else { peers.Handle(m); progress.Handle(m); party.Handle(m); bosses.Handle(m); roster.Handle(m); chat.Handle(m); }
         }
         bool overworld = controller != null && controller.mapHandle?.TryCast<Last.Map.FieldController>()?.IsBirdView == true;
         if (overworld && progress.Free) split?.RefreshOverworld();
         peers.Update(net, Me, Map, overworld);
         progress.Update(controller);
         roster.Update(controller);
-        if (split != null) roster.Input(split.Pressed(), controller);
+        chat.Update(!Roster.Open && split?.Prompt == null);
+        if (split?.Pressed() is Roster.Press p && !Chat.Quiet) roster.Input(p, controller);
         party.Update();
         bosses.Update(controller?.mapHandle?.TryCast<Last.Map.FieldController>(), controller);
         if (split != null) { split.Tap = party.SkipLogos; split.Mute = party.Loading || Roster.Open; }
@@ -153,6 +156,7 @@ public class Coop : MonoBehaviour {
             GUI.backgroundColor = Color.white;
             peers.Label(new Rect(0, Screen.height * 0.45f, Screen.width, 40), cover, TextAnchor.MiddleCenter);
         } else { if (!Bosses.InBattle && !Roster.Open) peers.OnGUI(); bosses.OnGUI(peers); roster.OnGUI(peers); }
+        chat.OnGUI(peers);
         if (split?.Prompt is string prompt) peers.Label(new Rect(0, Screen.height * 0.9f, Screen.width, 40), prompt, TextAnchor.MiddleCenter);
         if (Blocked != null || net.Status != "connected") peers.Label(new Rect(8, 6, Screen.width, 32), "Co-op " + (Blocked ?? net.Status), TextAnchor.MiddleLeft);
         else if ((party.Toast ?? bosses.Toast ?? roster.Toast ?? progress.Toast) is string toast) peers.Label(new Rect(8, 6, Screen.width, 32), toast, TextAnchor.MiddleLeft);
