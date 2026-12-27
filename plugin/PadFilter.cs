@@ -36,8 +36,10 @@ class PadFilter {
 
     /// Set to make the game believe a button is being tapped.
     public volatile bool Tap;
-    /// The game behind a waiting screen must not react to buttons.
-    public volatile bool Mute;
+    /// The game behind a waiting screen must not react to buttons, nor to the one that closed it.
+    public bool Mute { get => mute; set { if (mute && !value) quiet = true; mute = value; } }
+    volatile bool mute;
+    int pressed, down; // for our own screens
 
     /// pad: 0 asks, 1-4 is a fixed slot, anything lower means no controller.
     public PadFilter(int pad, Session s) {
@@ -65,7 +67,7 @@ class PadFilter {
         watching = true;
         new Thread(() => {
             while (true) {
-                try { lock (mine) Watch(); } catch (Exception e) { Plugin.Out.LogWarning("could not check the controllers: " + e.Message); Thread.Sleep(1000); }
+                try { lock (mine) Watch(); Listen(); } catch (Exception e) { Plugin.Out.LogWarning("could not check the controllers: " + e.Message); Thread.Sleep(1000); }
                 Thread.Sleep(8);
             }
         }) { IsBackground = true, Name = "Controllers" }.Start();
@@ -99,6 +101,29 @@ class PadFilter {
             mine.Enqueue(p);
             Report();
         }
+    }
+
+    /// What was pressed on our controller since the last call.
+    public Roster.Press Pressed() => (Roster.Press)Interlocked.Exchange(ref pressed, 0);
+
+    void Listen() {
+        int s = slot;
+        var now = Roster.Press.None;
+        if (s >= 0) {
+            var state = Marshal.AllocHGlobal(32);
+            try {
+                if (read((uint)s, state) == 0) {
+                    int b = (ushort)Marshal.ReadInt16(state, 4), stick = Marshal.ReadInt16(state, 10);
+                    if ((b & 1) != 0 || stick > 16000) now |= Roster.Press.Up;
+                    if ((b & 2) != 0 || stick < -16000) now |= Roster.Press.Down;
+                    if ((b & 0x1000) != 0) now |= Roster.Press.Choose;
+                    if ((b & 0x2000) != 0) now |= Roster.Press.Back;
+                    if (Marshal.ReadByte(state, 6) > 100) now |= Roster.Press.Toggle;
+                }
+            } finally { Marshal.FreeHGlobal(state); }
+        }
+        Interlocked.Or(ref pressed, (int)now & ~down);
+        down = (int)now;
     }
 
     void Report() => session.Report("pad " + string.Join(" ", mine.Select(p => p.at + ":" + p.buttons)));

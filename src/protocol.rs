@@ -3,7 +3,7 @@
 //! This matches C#'s BinaryReader/BinaryWriter primitives on the plugin side.
 use std::io::{self, Read, Write};
 
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 pub const MAX_BODY: usize = 60_000;
 pub const MAX_ENTRIES: usize = 1000;
 pub const ALL: u8 = 255;

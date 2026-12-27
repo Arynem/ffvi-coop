@@ -33,6 +33,30 @@ filter.Asking ? $"{cfg.Name}: press a button on your controller\nor Enter to use
     public bool Tap { set => filter.Tap = value; }
     public bool Mute { set => filter.Mute = value; }
 
+    /// What the player pressed since the last call, for our own screens.
+    public Roster.Press Pressed() {
+        var p = filter.Pressed();
+        void On(bool down, Roster.Press what) { if (down) p |= what; }
+        if (cfg.Pad >= 0) foreach (var d in others) {
+            var g = d.enabled ? d.TryCast<Gamepad>() : null;
+            if (g == null) continue;
+            On(g.dpad.up.wasPressedThisFrame || g.leftStick.up.wasPressedThisFrame, Roster.Press.Up);
+            On(g.dpad.down.wasPressedThisFrame || g.leftStick.down.wasPressedThisFrame, Roster.Press.Down);
+            On(g.buttonSouth.wasPressedThisFrame, Roster.Press.Choose);
+            On(g.buttonEast.wasPressedThisFrame, Roster.Press.Back);
+            On(g.leftTrigger.wasPressedThisFrame, Roster.Press.Toggle);
+        }
+        if (Application.isFocused && Keyboard.current is { } k) {
+            On(k.upArrowKey.wasPressedThisFrame || k.wKey.wasPressedThisFrame, Roster.Press.Up);
+            On(k.downArrowKey.wasPressedThisFrame || k.sKey.wasPressedThisFrame, Roster.Press.Down);
+            On(k.enterKey.wasPressedThisFrame, Roster.Press.Choose);
+            On(k.backspaceKey.wasPressedThisFrame, Roster.Press.Back);
+            On(k.pKey.wasPressedThisFrame, Roster.Press.Toggle);
+        }
+        return p;
+    }
+    readonly List<Device> others = new();
+
     public void Update() {
         session.Update();
         if (session.Closing) { Application.Quit(); return; }
@@ -61,7 +85,7 @@ filter.Asking ? $"{cfg.Name}: press a button on your controller\nor Enter to use
         // Controllers that don't use XInput (such as a PlayStation pad on Windows) get past
         // the filter. Those go to players in order.
         var pads = new List<string>();
-        var others = new List<Device>();
+        others.Clear();
         var devices = InputSystem.devices;
         for (int i = 0; i < devices.Count; i++) {
             var d = devices[i];

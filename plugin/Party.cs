@@ -65,7 +65,7 @@ class Party {
     }
 
     void Receive(byte from, byte[] b) {
-        if (b.Length < 13 || b[0] >= Bosses.FirstOp) return;
+        if (b.Length < 13 || b[0] >= Roster.FirstOp) return;
         var op = (Op)b[0];
         int at = BitConverter.ToInt32(b, 1), total = BitConverter.ToInt32(b, 5), offset = BitConverter.ToInt32(b, 9), n = b.Length - 13;
         if (total < 0 || total > MaxSave) return;

@@ -27,8 +27,8 @@ class Bosses {
     public enum Share : byte { Off = 0, Nearby = 1, Everything = 2 } // ordinary battles
     enum Role { None, Owner, Helper }
     enum Stage : byte { Loading, Fighting, Over }
-    const byte Rules = FirstOp, Fight = FirstOp + 1, Help = FirstOp + 2;
-    public const byte FirstOp = 100; // smaller ones belong to Party
+    const byte Rules = FirstOp, Fight = FirstOp + 1, Help = FirstOp + 2, Aided = FirstOp + 3;
+    public const byte FirstOp = 100; // smaller ones belong to Party and Roster
     const float Silence = 8;
 
     record struct Unit(int Uid, int Monster);
@@ -226,12 +226,12 @@ class Bosses {
     public void SetMode(Mode m, Share s) { mode = m; share = s; SendRules(); }
 #endif
 
-    void SendRules() => net.SendTo(255, new[] { Rules, (byte)mode, (byte)share });
+    void SendRules() => net.SendTo(255, new[] { Rules, (byte)mode, (byte)share, (byte)(Roster.Separate ? 1 : 0) });
 
     void Read(byte from, BinaryReader r) {
         float now = Time.unscaledTime;
         switch (r.ReadByte()) {
-            case Rules: if (!host) { mode = (Mode)r.ReadByte(); share = (Share)r.ReadByte(); } break;
+            case Rules: if (!host) { mode = (Mode)r.ReadByte(); share = (Share)r.ReadByte(); Roster.Separate = r.ReadBoolean(); } break;
             case Fight: {
                 var f = new Snapshot { Owner = from, Id = r.ReadInt32(), Party = r.ReadInt32(), Background = r.ReadInt32(), Boss = r.ReadBoolean(), Stage = (Stage)r.ReadByte(), Result = (ResultType)r.ReadByte(), Heard = now };
                 ReadAlly(from, f.Id, r, f.Stage, f.Result);
@@ -249,6 +249,13 @@ class Bosses {
                 var got = new List<Hit>();
                 for (int n = r.ReadByte(); n > 0; n--) got.Add(new Hit(r.ReadInt32(), new Unit(r.ReadInt32(), r.ReadInt32()), r.ReadInt32()));
                 if (role == Role.Owner && of == id) Take(a, got);
+                break;
+            }
+            case Aided: {
+                int of = r.ReadInt32();
+                var help = new Aid.Help(r.ReadBoolean(), r.ReadInt32(), r.ReadBoolean(), r.ReadInt32(), r.ReadInt32());
+                if (role == Role.None || of != id || !Playing || Judge.resultType != ResultType.None) break;
+                if (Aid.Receive(help, Ours().ToList(), Show) is string whom) { Say($"{Name(from)}'s {Aid.NameOf(help)} reaches {whom}"); changed = true; }
                 break;
             }
         }
@@ -283,6 +290,15 @@ class Bosses {
             foreach (var h in some) { w.Write(h.Seq); w.Write(h.On.Uid); w.Write(h.On.Monster); w.Write(h.Change); }
         }
         net.SendTo(255, ms.ToArray());
+    }
+
+    /// Somebody in our party helped their own side.
+    internal static void Offer(Aid.Help help) {
+        if (role == Role.None || self.allies.Count == 0) return;
+        var ms = new MemoryStream();
+        var w = new BinaryWriter(ms);
+        w.Write(Aided); w.Write(self.id); w.Write(help.Item); w.Write(help.Id); w.Write(help.Wide); w.Write(help.Hp); w.Write(help.Mp);
+        self.net.SendTo(255, ms.ToArray());
     }
 
     // ---- the fight ----
@@ -355,7 +371,7 @@ class Bosses {
         Held = null;
     }
 
-    static bool InMenu => MenuManager.instance is { } m && m != null && m.IsOpen || ShopUIManager.instance is { } s && s != null && s.IsOpen
+    static bool InMenu => Roster.Open || MenuManager.instance is { } m && m != null && m.IsOpen || ShopUIManager.instance is { } s && s != null && s.IsOpen
         || GpsMenuUIManager.instance is { } g && g != null && g.IsOpen;
 
     /// True while a battle is about to start, so the player has to stand still.

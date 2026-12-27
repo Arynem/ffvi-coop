@@ -49,6 +49,8 @@ button.main { background:var(--go); border-color:var(--go); color:#fff; font-wei
   <label class="check"><input type="radio" name="join" value="false">Host here. The save on this computer is the one everybody plays</label>
   <label class="check"><input type="radio" name="join" value="true">Join someone else's game</label>
   <div id="hosting">
+    <div class="row"><label class="wide">Characters<select id="parties"><option value="0">Same for everyone: each player has a copy of the party</option><option value="1">Separate: each character walks with one player at a time</option></select></label></div>
+    <p id="split" class="note">Press LT on a controller or P on the keyboard while walking around to add, remove and swap characters. Works best with every battle shared.</p>
     <div class="row"><label class="wide">Boss battles<select id="bosses"><option value="0">Together: bosses have more HP for each player</option><option value="1">Together: bosses have their normal HP</option><option value="2">Separate: everyone fights their own</option></select></label></div>
     <div class="row"><label class="wide">Ordinary battles<select id="battles"><option value="2">Everything: everyone joins every battle</option><option value="1">Nearby: players within about a screen join</option><option value="0">Off: everyone fights their own</option></select></label></div>
     <label class="check"><input type="checkbox" id="online">Let other computers join</label>
@@ -83,7 +85,7 @@ async function call(what, data) {
 
 function settings() {
   const s = { players: players.length, join: document.querySelector("[name=join]:checked").value };
-  for (const k of ["game", "prefix", "proton", "address", "port", "bosses", "battles"]) s[k] = $(k).value;
+  for (const k of ["game", "prefix", "proton", "address", "port", "bosses", "battles", "parties"]) s[k] = $(k).value;
   for (const k of ["online", "stacked"]) s[k] = $(k).checked;
   s.password = (s.join === "true" ? $("password2") : $("password")).value;
   players.forEach((p, i) => { s["name" + i] = p.name; s["monitor" + i] = p.monitor; s["pad" + i] = p.pad; });
@@ -150,7 +152,7 @@ function show(s) {
   state = s;
   const c = s.settings;
   if (!loaded) {
-    for (const k of ["game", "prefix", "proton", "address", "port", "password", "bosses", "battles"]) $(k).value = c[k];
+    for (const k of ["game", "prefix", "proton", "address", "port", "password", "bosses", "battles", "parties"]) $(k).value = c[k];
     $("password2").value = c.password;
     for (const k of ["online", "stacked"]) $(k).checked = c[k] === "true";
     document.querySelector(`[name=join][value=${c.join}]`).checked = true;
@@ -167,6 +169,7 @@ function show(s) {
   $("mode").inert = s.active; $("mode").style.opacity = s.active ? .6 : 1;
   $("hosting").hidden = joining(); $("joining").hidden = !joining();
   $("open").hidden = !$("online").checked;
+  $("split").hidden = $("parties").value !== "1";
   $("how").textContent = !$("online").checked ? "" : `On your home network, friends enter ${s.lan || "this computer's address"}:${$("port").value}. Over the internet, forward that port on your router or use a VPN such as Tailscale. The connection is not encrypted, so don't reuse a password from elsewhere.`;
   $("add").disabled = (s.active ? s.running : players).length >= 4;
   $("play").textContent = s.active ? "Close all windows" : joining() ? "Join" : "Play";
@@ -193,7 +196,7 @@ $("play").onclick = async () => {
   await save(); call("start", {});
 };
 for (const k of ["game", "prefix", "proton", "address", "port", "password", "password2"]) $(k).oninput = later;
-$("online").onchange = $("bosses").onchange = $("battles").onchange = save;
+$("online").onchange = $("bosses").onchange = $("battles").onchange = $("parties").onchange = save;
 $("stacked").onchange = async () => { await save(); if (state.active) for (const p of state.running) call("arrange", { number: p.number, monitor: p.monitor, stacked: $("stacked").checked }); };
 document.querySelectorAll("[name=join]").forEach(r => r.onchange = () => { drawn = ""; save(); });
 call("state");

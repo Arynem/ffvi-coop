@@ -28,6 +28,8 @@ pub struct Settings {
     pub bosses: u8,
     /// Ordinary battles. 0: apart; 1: together with players nearby; 2: together everywhere.
     pub battles: u8,
+    /// 0: everyone plays the same characters; 1: each character walks with one player at a time.
+    pub parties: u8,
     /// Join someone else's game instead of hosting.
     pub join: bool,
     pub address: String,
@@ -48,6 +50,7 @@ impl Default for Settings {
             stacked: false,
             bosses: 0,
             battles: 0,
+            parties: 0,
             join: false,
             address: String::new(),
             online: false,
@@ -272,6 +275,7 @@ impl Session {
         cmd.env("FFVI_COOP_HOST", (self.is_host() && n == 1).to_string());
         cmd.env("FFVI_COOP_NAME", &c.player.name).env("FFVI_COOP_PLAYER", n.to_string());
         cmd.env("FFVI_COOP_BOSSES", self.settings.bosses.to_string()).env("FFVI_COOP_BATTLES", self.settings.battles.to_string());
+        cmd.env("FFVI_COOP_PARTIES", self.settings.parties.to_string());
         cmd.env("FFVI_COOP_PAD", c.player.pad.to_string()).env("FFVI_COOP_SESSION", seen);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let child = cmd.spawn().map_err(|e| format!("cannot start the game: {e}"))?;

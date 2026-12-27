@@ -31,7 +31,7 @@ class Msg {
 
 /// Keeps one connection to the server alive. No game calls happen on its threads.
 class Net {
-    const byte Version = 4;
+    const byte Version = 5;
     const int MaxEntries = 1000, MaxBody = 60000;
     readonly string host, room, password, name;
     readonly int port;

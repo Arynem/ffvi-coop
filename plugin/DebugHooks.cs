@@ -273,6 +273,44 @@ class DebugHooks {
             case "near": return string.Join(" ", new byte[] { 0, 1, 2, 3 }.Select(i => $"{i}:{coop.Others.IsNear(i)}"));
             case "hps": return string.Join(" ", UserDataManager.Instance().corpsList.ToArray().Select(c => UserDataManager.Instance().OwnedCharacterList.ToArray().FirstOrDefault(o => o.Id == c.CharacterId)).Where(o => o != null).Select(o => $"{o.Name}={o.Parameter.CurrentHP}/{string.Join("+", o.Parameter.CurrentConditionList.ToArray().Select(x => x.Id))}"));
             case "boss": return coop.Bosses.Describe();
+            case "abilities": { // every spell and the like with its name, kind and conditions
+                var mm = Last.Data.Master.MasterManager.Instance; var o = new System.Text.StringBuilder(); var g = mm.GetList<Last.Data.Master.ConditionGroup>(); var cs = mm.GetList<Last.Data.Master.Condition>();
+                foreach (var kv in mm.GetList<Last.Data.Master.Ability>()) {
+                    var x = kv.Value; var c = ""; foreach (var q in g) if (q.Value.GroupId == x.ConditionGroupId) c += $"{q.Value.ConditionId}/{(cs.ContainsKey(q.Value.ConditionId) ? cs[q.Value.ConditionId].ConditionType : 0)} ";
+                    o.Append($"{x.Id} {Last.Systems.ContentUtitlity.GetAbilityName(x)} type={x.TypeId} system={x.SystemId} range={x.BattleRengeId} value={x.StandardValue} cond={c}\n");
+                }
+                foreach (var kv in mm.GetList<Last.Data.Master.Command>()) o.Append($"COMMAND {kv.Value.Id} {MessageManager.Instance.GetMessage(kv.Value.MesIdName)}\n");
+                return o.ToString();
+            }
+            case "functions": { // what the spells and items for one's own side do: id, name, functions and their values
+                var mm = Last.Data.Master.MasterManager.Instance; var o = new System.Text.StringBuilder(); var fs = mm.GetList<Last.Data.Master.Function>();
+                string F(int g) { var x = g > 0 ? mm.GetData<Last.Data.Master.FunctionGroup>(g) : null; string T(int id, int a1, int b1, int c1) => id > 0 ? $" f{id}(type {(fs.ContainsKey(id) ? fs[id].TypeId : -1)}):{a1},{b1},{c1}" : ""; return x == null ? "none" : T(x.Function1Id, x.Function1Value1, x.Function1Value2, x.Function1Value3) + T(x.Function2Id, x.Function2Value1, x.Function2Value2, x.Function2Value3) + T(x.Function3Id, x.Function3Value1, x.Function3Value2, x.Function3Value3); }
+                foreach (var kv in mm.GetList<Last.Data.Master.Ability>()) { var x = kv.Value; if (x.Id < 450 && x.SystemId is 1 or 2) o.Append($"A{x.Id} {Last.Systems.ContentUtitlity.GetAbilityName(x)} sys={x.SystemId} range={x.BattleRengeId}{F(x.BattleFunctionGroupId)}\n"); }
+                foreach (var kv in mm.GetList<Last.Data.Master.Item>()) { var x = kv.Value; o.Append($"I{x.Id} {Last.Systems.ContentUtitlity.GetMesIdItemName(x)} range={x.BattleRengeId}{F(x.BattleFunctionGroupId)}\n"); }
+                foreach (var kv in mm.GetList<Last.Data.Master.Condition>()) o.Append($"C{kv.Value.Id} type={kv.Value.ConditionType} {(Last.Defaine.ConditionType)kv.Value.ConditionType} group={kv.Value.ConditionGroupId}\n");
+                foreach (var kv in mm.GetList<Last.Data.Master.ConditionGroup>()) o.Append($"G{kv.Value.GroupId} {kv.Value.ConditionId}\n");
+                return o.ToString();
+            }
+            case "cast": case "use": { // cast ABILITY WHO TARGET|all|enemy [COMMAND]; use ITEM WHO TARGET|all
+                var b = Last.Battle.BattlePlugManager.Instance(); var mm = Last.Data.Master.MasterManager.Instance; var us = b.GetPlayerUnits();
+                var by = us[int.Parse(a[2])].Cast<Last.Battle.BattleUnitData>(); bool all = a[3] == "all", foe = a[3] == "enemy";
+                Last.Battle.BattleUnitData[] on = all ? us.Select(u => u.Cast<Last.Battle.BattleUnitData>()).ToArray() : foe ? new[] { b.GetEnemyUnits()[0].Cast<Last.Battle.BattleUnitData>() } : new[] { us[int.Parse(a[3])].Cast<Last.Battle.BattleUnitData>() };
+                var to = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Last.Battle.BattleUnitData>(on);
+                var tt = all ? Last.Battle.BattleActData.TargetType.AllMember : foe ? Last.Battle.BattleActData.TargetType.SingleEnemy : Last.Battle.BattleActData.TargetType.SingleMember;
+                Last.Battle.BattleActData act;
+                if (a[0] == "use") {
+                    var l = new Il2CppSystem.Collections.Generic.List<Last.Data.User.OwnedItemData>(); l.Add(UserDataManager.Instance().SearchOwnedItem(int.Parse(a[1])));
+                    act = new Last.Battle.BattleActData(by, to, mm.GetData<Last.Data.Master.Command>(a.Length > 4 ? int.Parse(a[4]) : 3), l, Last.Battle.BattleActData.ActType.Normal, tt, default, false);
+                } else {
+                    var l = new Il2CppSystem.Collections.Generic.List<Last.Data.Master.Ability>(); l.Add(mm.GetData<Last.Data.Master.Ability>(int.Parse(a[1])));
+                    act = new Last.Battle.BattleActData(by, to, mm.GetData<Last.Data.Master.Command>(a.Length > 4 ? int.Parse(a[4]) : 5), l, Last.Battle.BattleActData.ActType.Normal, tt, default, default, 0, false);
+                }
+                b.BattleActExection.SetBattleActData(act); return "ok";
+            }
+            case "conds": return string.Join(" ", Last.Battle.BattlePlugManager.Instance().GetPlayerUnits().Select(u => $"{u.GetOwnedCharacterData()?.Name}={u.BattleUnitDataInfo.Parameter.CurrentHP}/{u.BattleUnitDataInfo.Parameter.ConfirmedMaxHp()}[{string.Join(",", u.BattleUnitDataInfo.Parameter.CurrentConditionList.ToArray().Select(c => $"{c.Id}:{(Last.Defaine.ConditionType)c.ConditionType}"))}]"));
+            case "addcond": Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(Last.Battle.BattlePlugManager.Instance().GetPlayerUnits()[int.Parse(a[1])], (Last.Defaine.ConditionType)int.Parse(a[2])); return "ok";
+            case "roster": return coop.Roster.Test(a, coop.Controller);
+            case "keys": { var o = ""; foreach (var kv in Il2CppSystem.Input.InputDeviceUtility.keyboardDefaultKey) o += $"{kv.Key}={kv.Value} "; o += "| "; foreach (var kv in Il2CppSystem.Input.InputDeviceUtility.XboxDefaultKey) o += $"{kv.Key}={kv.Value} "; return o; }
             default: return "unknown";
         }
     }

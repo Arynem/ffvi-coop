@@ -27,7 +27,7 @@ public class Plugin : BasePlugin {
 class Settings {
     public readonly string Server, Room, Password, Name, Session;
     public readonly int Player, Pad;
-    public readonly bool Host;
+    public readonly bool Host, Separate;
     internal readonly Bosses.Mode Bosses;
     internal readonly Bosses.Share Battles;
     public bool Guest => Server != "" && !Host;
@@ -46,6 +46,7 @@ class Settings {
         Host = Get("Online", "Host", false, "This copy hosts: its save is the one everybody plays.");
         Bosses = Get("Online", "Bosses", 0, "Boss battles, decided by the host. 0: together, and bosses have more HP for each player. 1: together with normal HP. 2: everyone for themselves.") switch { 1 => FfviCoop.Bosses.Mode.Normal, 2 => FfviCoop.Bosses.Mode.Apart, _ => FfviCoop.Bosses.Mode.Scaled };
         Battles = Get("Online", "Battles", 0, "Ordinary battles, decided by the host. 0: everyone for themselves. 1: together with players nearby. 2: everything together.") switch { 1 => FfviCoop.Bosses.Share.Nearby, 2 => FfviCoop.Bosses.Share.Everything, _ => FfviCoop.Bosses.Share.Off };
+        Separate = Get("Online", "Parties", 0, "Who plays which characters, decided by the host. 0: everyone plays the same ones. 1: each character walks with one player at a time.") == 1;
         Room = Get("Online", "Room", "main", "Players in the same room play together.");
         Password = Get("Online", "Password", "", "The server's password. It is sent unencrypted, so don't reuse a real one.");
         Name = Get("Online", "Name", "Player", "Name shown above your character. The host keeps your place under this name.");
@@ -66,6 +67,7 @@ public class Coop : MonoBehaviour {
     Progress progress;
     Party party;
     Bosses bosses;
+    Roster roster;
     GUIStyle coverStyle;
     SplitScreen split;
     internal static string Blocked;
@@ -82,12 +84,13 @@ public class Coop : MonoBehaviour {
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Progress Shared => progress;
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Party Party => party;
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Bosses Bosses => bosses;
+    [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp] internal Roster Roster => roster;
     internal string Status => net?.Status ?? "co-op off";
 
     void Awake() {
         var c = Plugin.Cfg;
         if (c.Server != "") net = new Net(c.Server, c.Room, c.Password, c.Name);
-        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, peers, c); }
+        if (net != null) { progress = new Progress(net, c.Host); party = new Party(net, progress, c.Host); bosses = new Bosses(net, progress, party, peers, c); roster = new Roster(net, progress, c); }
         if (c.Session != "") split = new SplitScreen(c);
         Application.runInBackground = true;
 #if DEBUG_HOOKS
@@ -121,18 +124,20 @@ public class Coop : MonoBehaviour {
         }
         controller = null;
         foreach (var c in controllers)
-            if (c != null && (controller == null || c.InputEnable || c == Bosses.Held)) controller = c;
+            if (c != null && (controller == null || c.InputEnable || c == Bosses.Held || c == Roster.Held)) controller = c;
         while (net.Poll(out var m, out var reset)) {
-            if (reset) { peers.Clear(); progress.Disconnected(); party.Disconnected(); bosses.Disconnected(); }
-            else { peers.Handle(m); progress.Handle(m); party.Handle(m); bosses.Handle(m); }
+            if (reset) { peers.Clear(); progress.Disconnected(); party.Disconnected(); bosses.Disconnected(); roster.Disconnected(); }
+            else { peers.Handle(m); progress.Handle(m); party.Handle(m); bosses.Handle(m); roster.Handle(m); }
         }
         bool overworld = controller != null && controller.mapHandle?.TryCast<Last.Map.FieldController>()?.IsBirdView == true;
         if (overworld && progress.Free) split?.RefreshOverworld();
         peers.Update(net, Me, Map, overworld);
         progress.Update(controller);
+        roster.Update(controller);
+        if (split != null) roster.Input(split.Pressed(), controller);
         party.Update();
         bosses.Update(controller?.mapHandle?.TryCast<Last.Map.FieldController>(), controller);
-        if (split != null) { split.Tap = party.SkipLogos; split.Mute = party.Loading; }
+        if (split != null) { split.Tap = party.SkipLogos; split.Mute = party.Loading || Roster.Open; }
     }
 
     [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
@@ -147,9 +152,9 @@ public class Coop : MonoBehaviour {
             GUI.Label(new Rect(0, 0, Screen.width, Screen.height), "", coverStyle);
             GUI.backgroundColor = Color.white;
             peers.Label(new Rect(0, Screen.height * 0.45f, Screen.width, 40), cover, TextAnchor.MiddleCenter);
-        } else { if (!Bosses.InBattle) peers.OnGUI(); bosses.OnGUI(peers); }
+        } else { if (!Bosses.InBattle && !Roster.Open) peers.OnGUI(); bosses.OnGUI(peers); roster.OnGUI(peers); }
         if (split?.Prompt is string prompt) peers.Label(new Rect(0, Screen.height * 0.9f, Screen.width, 40), prompt, TextAnchor.MiddleCenter);
         if (Blocked != null || net.Status != "connected") peers.Label(new Rect(8, 6, Screen.width, 32), "Co-op " + (Blocked ?? net.Status), TextAnchor.MiddleLeft);
-        else if ((party.Toast ?? bosses.Toast ?? progress.Toast) is string toast) peers.Label(new Rect(8, 6, Screen.width, 32), toast, TextAnchor.MiddleLeft);
+        else if ((party.Toast ?? bosses.Toast ?? roster.Toast ?? progress.Toast) is string toast) peers.Label(new Rect(8, 6, Screen.width, 32), toast, TextAnchor.MiddleLeft);
     }
 }

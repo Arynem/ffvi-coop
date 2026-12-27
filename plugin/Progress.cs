@@ -21,7 +21,8 @@ namespace FfviCoop;
 /// agreed state a few times a second. It only sends or applies anything while the player is walking
 /// around freely, so others receive whole events and nothing changes under a running one.
 class Progress {
-    const byte Scenario = 1, Treasure = 2, Variable = 3, Airship = 4, Item = 10, Gil = 11, Esper = 12, Member = 20, Lineup = 21, Character = 22;
+    const byte Scenario = 1, Treasure = 2, Variable = 3, Airship = 4, Item = 10, Gil = 11, Esper = 12, Lineup = 21;
+    internal const byte Member = 20, Character = 22;
     enum Phase { Off, Asked, On }
 
     static int loads; // counts saves loaded and new games started
@@ -49,6 +50,14 @@ class Progress {
     public bool On => phase == Phase.On && knownLoads == loads;
     public bool Free => freeSince >= 0 && Time.unscaledTime - freeSince >= 0.7f;
     public string Toast => Time.unscaledTime < toastUntil ? toast : null;
+    /// Changes from others that wait until this player walks around.
+    public int Passes { get; private set; } // how often everything was compared and shared
+    public bool Behind => pending.Count > 0;
+    public static bool Riding => riding;
+    /// The story has this player lead several parties in turn.
+    public static bool LeadsSeveral => Flag(SwitchParties) && UserDataManager.Instance() is { } u && Enumerable.Range(0, 3).Count(slot => InSlot(u, slot).Count > 0) > 1;
+    /// Told what we sent about a character.
+    public Action<int, string> Shared;
     public string Describe() => $"phase={phase} loads={loads} free={freeSince >= 0} story={Story} pending={pending.Count} agreed={agreed.Count} last={lastSent}";
     string lastSent = "";
 
@@ -95,7 +104,7 @@ class Progress {
         if (Time.unscaledTime - leaving < 5 || Time.unscaledTime < settled) { freeSince = -1; return; }
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.25f;
-        bool free = field != null && (field.InputEnable || field == Bosses.Held) && field.gameObject.activeInHierarchy && field.fieldPlayer != null
+        bool free = field != null && (field.InputEnable || field == Bosses.Held || field == Roster.Held) && field.gameObject.activeInHierarchy && field.fieldPlayer != null
             && field.fieldPlayer.gameObject.activeInHierarchy && !Story && !Bosses.InBattle;
         if (!free) { freeSince = -1; return; }
         if (freeSince < 0) freeSince = Time.unscaledTime;
@@ -142,6 +151,7 @@ class Progress {
                     Apply(Take(), field);
                     Agree(Read());
                 }
+                Passes++;
                 break;
         }
     }
@@ -195,7 +205,7 @@ class Progress {
     static bool riding;
     static bool IsAirship(int id) => id is 4 or 5; // the Blackjack and the Falcon; the rest are chocobos and the like
 
-    static IEnumerable<OwnedCharacterData> Owned() {
+    internal static IEnumerable<OwnedCharacterData> Owned() {
         foreach (var c in UserDataManager.Instance().OwnedCharacterList) if (c != null) yield return c;
     }
 
@@ -209,7 +219,7 @@ class Progress {
         // Everyone flies their own airship; only getting or losing one is news.
         diff.RemoveAll(e => e.Cat == Airship && (riding || e.Val != 0 && agreed.GetValueOrDefault((Airship, e.Idx)) != 0));
         // Swapping people at will is personal; only share a line-up when who is available changed.
-        if (!diff.Any(e => e.Cat == Member)) diff.RemoveAll(e => e.Cat == Lineup);
+        if (Roster.Separate || !diff.Any(e => e.Cat == Member)) diff.RemoveAll(e => e.Cat == Lineup);
         else {
             diff.RemoveAll(e => e.Cat == Lineup);
             diff.AddRange(now.Keys.Union(agreed.Keys).Where(k => k.Item1 == Lineup).Select(k => new Entry(Lineup, k.Item2, now.GetValueOrDefault(k))));
@@ -224,7 +234,8 @@ class Progress {
 
     void Share(List<Entry> diff) {
         if (diff.Count == 0) return;
-        foreach (var e in diff.Where(e => e.Cat == Member && !agreed.ContainsKey((Member, e.Idx))))
+        // With separate parties somebody else may walk with them from here on, and the story may have changed them too.
+        foreach (var e in diff.Where(e => e.Cat == Member && (Roster.Separate ? e.Val != 0 : !agreed.ContainsKey((Member, e.Idx)))))
             foreach (var c in Owned()) if (c.Id == e.Idx) SendCharacter(c);
         net.SendEntries(Kind.Set, diff.Where(e => !Adds(e.Cat)).ToList());
         net.SendEntries(Kind.Add, diff.Where(e => Adds(e.Cat)).ToList());
@@ -233,7 +244,9 @@ class Progress {
     }
 
     void SendCharacter(OwnedCharacterData c) {
-        if (!net.SendBlob(Character, c.Id, Encoding.UTF8.GetBytes(c.ToJSON()))) Plugin.Out.LogWarning($"{c.Name} is too large to share");
+        var text = c.ToJSON();
+        Shared?.Invoke(c.Id, text);
+        if (!net.SendBlob(Character, c.Id, Encoding.UTF8.GetBytes(text))) Plugin.Out.LogWarning($"{c.Name} is too large to share");
     }
 
     // ---- applying ----
@@ -266,7 +279,7 @@ class Progress {
             if (k.Item1 == Airship && (want == 0 || have != 0)) continue;
             if (want != have) fix.Add(new Entry(k.Item1, k.Item2, Adds(k.Item1) ? want - have : want));
         }
-        if (!fix.Any(e => e.Cat == Member)) fix.RemoveAll(e => e.Cat == Lineup);
+        if (Roster.Separate || !fix.Any(e => e.Cat == Member)) fix.RemoveAll(e => e.Cat == Lineup);
         Apply(fix, field);
         Agree(Read());
         if (offline.Count > 0) {
@@ -313,7 +326,9 @@ class Progress {
             } catch (Exception x) { Plugin.Out.LogError($"could not apply {e}: {x}"); }
         }
         bool ended = !before && Flag(WorldEnded);
-        if (gotLineup || party) party = Regroup(gotLineup ? lineup : null, joined, ended);
+        // Roster takes care of separate parties, but the new world needs somebody to wake up in it at once.
+        if (Roster.Separate) party = ended && Regroup(Owned().Where(c => c.IsEnableCorps).Take(4).Select(c => c.Id * 10 + (int)CorpsId.Front).ToArray(), true, true);
+        else if (gotLineup || party) party = Regroup(gotLineup ? lineup : null, joined, ended);
         if (chests) OpenChests();
         if (party) field.mapHandle?.TryCast<FieldController>()?.ChangeAssetOfPlayer(false);
         if (ended) FollowToNewWorld(field);
@@ -325,18 +340,8 @@ class Progress {
     /// as long as the one they control has anybody left in it.
     static bool Regroup(int[] lineup, bool joined, bool always) {
         var user = UserDataManager.Instance();
-        var corps = CorpsClient.Instance();
-        bool Here(int id) => id != 0 && Owned().Any(c => c.Id == id && c.IsEnableCorps);
-        List<int> In(int slot) => user.corpsSlots.TryGetValue(slot, out var l)
-            ? l.ToArray().Where(c => Here(c.CharacterId)).Select(c => c.CharacterId * 10 + (int)c.Id).ToList() : new();
-        void Put(int slot, List<int> who) {
-            for (int at = 0; at < 4; at++) {
-                int v = at < who.Count ? who[at] : 0;
-                corps.SetSlot((UserDataManager.CorpsSlot)slot, at, v / 10, v % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front);
-            }
-        }
         int active = user.CorpsSlotIndex;
-        var parties = Enumerable.Range(0, 3).Select(In).ToArray();
+        var parties = Enumerable.Range(0, 3).Select(slot => InSlot(user, slot)).ToArray();
         var theirs = (lineup ?? Array.Empty<int>()).Where(v => Here(v / 10)).ToList();
         if (Flag(SwitchParties) && !always && parties[active].Count > 0 && parties.Count(p => p.Count > 0) > 1) {
             for (int slot = 0; slot < 3; slot++) Put(slot, parties[slot]);
@@ -346,11 +351,27 @@ class Progress {
         if (always || joined && theirs.Count > 0 || mine.Count == 0) mine = theirs;
         else mine.AddRange(theirs.Where(v => mine.All(m => m / 10 != v / 10)).Take(4 - mine.Count).ToList());
         if (mine.Count == 0) return true;
-        for (int slot = 0; slot < 3; slot++) Put(slot, slot == 0 ? mine : new());
-        if (active != 0) corps.SwitchSlot(UserDataManager.CorpsSlot.Slot1);
+        PutParty(mine);
+        return true;
+    }
+
+    static bool Here(int id) => id != 0 && Owned().Any(c => c.Id == id && c.IsEnableCorps);
+    /// Who is in one of the game's three parties, as character * 10 + row.
+    static List<int> InSlot(UserDataManager user, int slot) => user.corpsSlots.TryGetValue(slot, out var l)
+        ? l.ToArray().Where(c => Here(c.CharacterId)).Select(c => c.CharacterId * 10 + (int)c.Id).ToList() : new();
+    static void Put(int slot, List<int> who) {
+        for (int at = 0; at < 4; at++) {
+            int v = at < who.Count ? who[at] : 0;
+            CorpsClient.Instance().SetSlot((UserDataManager.CorpsSlot)slot, at, v / 10, v % 10 == (int)CorpsId.Back ? CorpsId.Back : CorpsId.Front);
+        }
+    }
+
+    /// Makes this the only party.
+    internal static void PutParty(List<int> who) {
+        for (int slot = 0; slot < 3; slot++) Put(slot, slot == 0 ? who : new());
+        if (UserDataManager.Instance().CorpsSlotIndex != 0) CorpsClient.Instance().SwitchSlot(UserDataManager.CorpsSlot.Slot1);
         // Switching to a party with nobody in it leaves the screen black for good.
         foreach (int f in new[] { SwitchParties, MoogleDefense }) SetBit(DataStorage.Instance.scenario, new Entry(Scenario, f, 0));
-        return true;
     }
 
     static void Park(int id, int where, FieldController map) {
