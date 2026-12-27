@@ -36,8 +36,9 @@ class Progress {
     int knownLoads, wasMap;
     const float Jump = 150; // further than anyone walks between two looks
     Vector3 was;
-    float settled;
+    static float settled;
     static float leaving = -100; // when the last change of map began
+    static float reading = -100; // when the game began to read a save
     float next, freeSince = -1, toastUntil;
     string toast;
 
@@ -74,7 +75,10 @@ class Progress {
     static bool Adds(byte cat) => cat is Item or Gil;
 
     [HarmonyPatch(typeof(DataStorage), nameof(DataStorage.Deserialize))]
-    static class Loaded { static void Postfix() => loads++; }
+    static class Loaded { static void Postfix() { loads++; reading = -100; settled = Time.unscaledTime + 1.5f; } }
+    // The characters and items of a save come in one by one while the old game still seems to go on.
+    [HarmonyPatch(typeof(UserDataManager), nameof(UserDataManager.FromJsonAsync))]
+    static class Reading { static void Prefix() { reading = Time.unscaledTime; Plugin.Out.LogInfo("reading a save"); } }
     [HarmonyPatch(typeof(EventProcedure), nameof(EventProcedure.EventGotoMap))]
     static class Leaving { static void Prefix() => leaving = Time.unscaledTime; }
     [HarmonyPatch(typeof(DataStorage), nameof(DataStorage.Initialize))]
@@ -103,7 +107,7 @@ class Progress {
         wasMap = Coop.Map;
         was = at;
         if (moved) { leaving = -100; settled = Time.unscaledTime + 1.5f; }
-        if (Time.unscaledTime - leaving < 5 || Time.unscaledTime < settled) { freeSince = -1; return; }
+        if (Time.unscaledTime - reading < 15 || Time.unscaledTime - leaving < 5 || Time.unscaledTime < settled) { freeSince = -1; return; }
         if (Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.25f;
         bool free = field != null && (field.InputEnable || field == Bosses.Held || field == Roster.Held) && field.gameObject.activeInHierarchy && field.fieldPlayer != null

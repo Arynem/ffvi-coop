@@ -312,6 +312,7 @@ class DebugHooks {
             case "wear": { // takes everything off this character, or the best there is with a[2]=1, as the menu does
                 var w = new OwnedCharacterClient(); if (a[2] == "1") w.SetStrongestEquip(int.Parse(a[1])); else w.RemoveEquipOfTargetSlot(int.Parse(a[1]), (Last.Defaine.EquipSlotType)(a[2] == "0" ? 4 : int.Parse(a[2]))); return "ok";
             }
+            case "summons": return string.Join(",", UserDataManager.Instance().OwnedMagicStoneList.ToArray().OrderBy(i => i));
             case "member": new OwnedCharacterClient().SetEnableCorps(int.Parse(a[1]), a[2] == "1"); return "ok";
             case "exp": return string.Join(" ", UserDataManager.Instance().OwnedCharacterList.ToArray().Where(c => c.IsEnableCorps).Select(c => $"{c.Id}={c.CurrentExp}"));
             case "roster": return coop.Roster.Test(a, coop.Controller);
