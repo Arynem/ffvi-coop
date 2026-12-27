@@ -26,7 +26,15 @@ class DebugHooks {
         seen = s;
     }
 
+    bool stick; Last.Battle.BattleActData grabbed;
     public void Tick() {
+        if (stick) { // recreate a fizzled attack that stays marked as under way after the last enemy fell
+            var b = Last.Battle.BattlePlugManager.Instance(); var x = b?.BattleActExection;
+            if (x != null && b.IsBattle()) {
+                if (x.InStagingBattleActData?.AttackUnitData is { } who && who.TryCast<Last.Battle.BattleEnemyData>() == null) grabbed = x.InStagingBattleActData;
+                else if (grabbed != null && x.InStagingBattleActData == null && b.GetEnemyUnits().All(u => u.BattleUnitDataInfo.Parameter.CurrentHP <= 0)) { x.inStagingBattleActData = grabbed; stick = false; grabbed = null; Plugin.Out.LogInfo("STICK"); }
+            }
+        }
         Watch();
         if (string.IsNullOrEmpty(dir) || Time.unscaledTime < next) return;
         next = Time.unscaledTime + 0.1f;
@@ -204,11 +212,19 @@ class DebugHooks {
                 var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
                 return $"{b.MonsterParty?.Id} {b.BattleEndJugment.resultType} " + string.Join(" ", b.GetEnemyUnits().Select(u => $"{u.UniqueId},{u.GetMonster().Id},{u.BattleUnitDataInfo.Parameter.CurrentHP},{u.BattleUnitDataInfo.Parameter.BaseMaxHp},{(Last.Battle.BattleUtility.IsNotFight(u) ? 1 : 0)}"));
             }
+            case "stick": stick = true; grabbed = null; return "ok";
+            case "enable": Last.Battle.BattlePlugManager.Instance().BattleEndJugment.SetEnabled(a[1] == "1"); return "ok";
+            case "gate": { // what the final battle's script waits for before the next round
+                var ds = Last.Interpreter.DataStorage.Instance; var x = Last.Battle.BattlePlugManager.Instance()?.BattleActExection; var core = Last.Interpreter.Integrator.Instance.mainCore;
+                string L(int i) { try { return "" + ds.Get((Last.Interpreter.DataStorage.Category)11, i); } catch { return "x"; } }
+                return $"locals={string.Join(",", Enumerable.Range(0, 6).Select(L))} reraise={Last.Battle.BattleUtility.IsActiveReraisePlayer()} staging={Last.Battle.BattleUtility.IsStagingEnd()} act={x?.actFunction?.GetIl2CppType().Name} enabled={Last.Battle.BattlePlugManager.Instance()?.BattleEndJugment.isEnabled} "
+                    + string.Join(" ", Last.Battle.BattlePlugManager.Instance().GetPlayerUnits().Select(u => $"P[{u.BattleUnitDataInfo.Parameter.CurrentHP}:{string.Join(",", u.BattleUnitDataInfo.Parameter.CurrentConditionList.ToArray().Select(c => c.Id))}]"));
+            }
             case "judge": { // why a battle does or doesn't end
                 var b = Last.Battle.BattlePlugManager.Instance(); if (b == null || !b.IsBattle()) return "no battle";
                 var x = b.BattleActExection; var j = b.BattleEndJugment; var d = x.InStagingBattleActData;
                 string Act(Last.Battle.BattleActData q) => q == null ? "-" : $"{(q.AttackUnitData?.TryCast<Last.Battle.BattleEnemyData>() is { } e ? "E" + e.UniqueId : "P")}:cmd{q.Command?.Id}:{q.CurrentActType}:hp{q.AttackUnitData?.BattleUnitDataInfo.Parameter.CurrentHP}";
-                return $"judge={j.resultType} enabled={j.isEnabled} type={j.CurrentEndJugmentType} act={x.nowState} staging={Act(d)} stack={string.Join(" ", x.BattleActDataStack.ToArray().Select(Act))} interrupt={string.Join(" ", x.BattleActDataStackInterrupt.ToArray().Select(Act))} stop={x.isStopStartAct} blank={x.isBlank} timestop={b.ElapsedTimeStop} scale={Time.timeScale}\n"
+                return $"judge={j.resultType} enabled={j.isEnabled} type={j.CurrentEndJugmentType} act={x.nowState} staging={Act(d)} stack={string.Join(" ", x.BattleActDataStack.ToArray().Select(Act))} interrupt={string.Join(" ", x.BattleActDataStackInterrupt.ToArray().Select(Act))} on={x.isEnabled} empty={x.IsEmptyActStack()} msg={x.isViewMes} stop={x.isStopStartAct} blank={x.isBlank} timestop={b.ElapsedTimeStop} scale={Time.timeScale}\n"
                     + string.Join("\n", b.GetEnemyUnits().Select(u => $"{u.UniqueId} m{u.GetMonster().Id} hp{u.BattleUnitDataInfo.Parameter.CurrentHP} notfight={Last.Battle.BattleUtility.IsNotFight(u)} ends={Last.Systems.ConditionUtility.IsBattleEndByUnit(u.BattleUnitDataInfo.Parameter)} final={x.IsStackActFinalByUnit(u)} cond=" + string.Join(",", u.BattleUnitDataInfo.Parameter.CurrentConditionList.ToArray().Select(c => c.Id))));
             }
             case "cut": { // takes this percentage of their full HP from every enemy, but leaves at least a[2]

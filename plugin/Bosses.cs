@@ -97,6 +97,9 @@ class Bosses {
             if (state == BattleState.LoseResult) beaten = Progress.Loads;
             if (state is BattleState.Init or BattleState.WinResult) beaten = -1; // the game offers to retry
             if (state is BattleState.None or BattleState.End) engaged = -100;
+            // Some scripts switch the check for a win off and on again at their end. The game never resets that, so when such
+            // a battle ends in another way, for example because someone else won it, no later battle could be won.
+            if (state == BattleState.Init) BattlePlugManager.Instance()?.BattleEndJugment?.SetEnabled(true);
         }
     }
     [HarmonyPatch(typeof(BattleEndJugment), nameof(BattleEndJugment.Execute))]
@@ -107,6 +110,20 @@ class Bosses {
             if (hold) __instance.resultType = ResultType.None;
         }
     }
+    // The scripts of the final battle and some others stop once this party has fallen. While others fight on they have to
+    // keep going, or this copy would stay behind in a round that is long over.
+    [HarmonyPatch(typeof(Last.Interpreter.Instructions.SystemCall.Current), nameof(Last.Interpreter.Instructions.SystemCall.Current.BattleFinishIsPlayersFault))]
+    static class PartyFell {
+        const DataStorage.Category ScriptLocal = (DataStorage.Category)11;
+        static void Prefix(ref int __state) => __state = role != Role.None && hold ? DataStorage.Instance.Get(ScriptLocal, 0) : -1;
+        static void Postfix(int __state) {
+            if (__state != -1 && DataStorage.Instance.Get(ScriptLocal, 0) == -1) DataStorage.Instance.Set(ScriptLocal, 0, __state);
+        }
+    }
+    // Between those rounds everyone who has fallen is swapped for somebody in reserve. With nobody left at all there would
+    // be an empty party for the rest of the battle, so a party whose friends won the round gets up first.
+    [HarmonyPatch(typeof(Last.Interpreter.Instructions.SystemCall.Current), nameof(Last.Interpreter.Instructions.SystemCall.Current.ChangePlayerParty))]
+    static class NextRound { static void Prefix() { if (role != Role.None) GetUp(); } }
     // Items and gil are shared afterwards, so only the owner's copy may hand them out.
     [HarmonyPatch(typeof(BattleItemDropPlug), nameof(BattleItemDropPlug.SetLotMonster))]
     static class Drops { static bool Prefix() => spoils; }
@@ -293,6 +310,7 @@ class Bosses {
             Count();
             if (stage == Stage.Loading) { stage = Stage.Fighting; changed = true; if (role == Role.Owner) CountPlayers(); }
             if (role == Role.Owner) Own(now); else HelpOut(now);
+            Unblock(now);
             var r = Judge.resultType;
             if (r != ResultType.None && result == ResultType.None) { result = r; stage = Stage.Over; changed = true; Plugin.Out.LogInfo($"shared battle ends: {r}"); if (r == ResultType.Win) GetUp(); }
         } else if (stage != Stage.Loading ? state is BattleState.None or BattleState.End : now - began > 30) {
@@ -513,6 +531,25 @@ class Bosses {
         Judge.resultType = how;
         endAt = now + 5;
     }
+
+    /// When someone else's hit fells the last enemy just as our attack on it begins, that attack fizzles but stays
+    /// marked as under way, and more may follow it. Scripts such as the final battle's wait until nobody has anything
+    /// left to do, which could be forever.
+    void Unblock(float now) {
+        var acts = BattlePlugManager.Instance().BattleActExection;
+        bool pointless = Judge.resultType == ResultType.None && !acts.IsEmptyActStack() && acts.BattleActDataStackInterrupt.Count == 0
+            && acts.InStagingBattleActData?.AttackUnitData?.TryCast<BattleEnemyData>() == null // a last attack before it is gone
+            && Enemies().All(u => u.BattleUnitDataInfo.Parameter.CurrentHP <= 0 && BattleUtility.IsNotFight(u));
+        if (!pointless) { blocked = 0; return; }
+        if (blocked == 0) blocked = now;
+        if (now - blocked < 2 || acts.nowState != BattleActExection.ActState.None) return;
+        blocked = 0;
+        acts.ClearPlyerAct();
+        acts.ClearEnemyAct();
+        acts.inStagingBattleActData = null;
+        Plugin.Out.LogInfo("dropped attacks that had nobody left to hit");
+    }
+    float blocked;
 
     /// A party that fell while others fought on can't walk around with nobody standing.
     static void GetUp() {
