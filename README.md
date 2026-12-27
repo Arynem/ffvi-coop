@@ -11,6 +11,7 @@ ordinary battles can be too. You can all play the same party, or **split the cha
 | | |
 | --- | --- |
 | Linux (Steam with Proton) | Works, tested with Proton 10 |
+| Steam Deck and Bazzite | New. There is an [install script](#steam-deck-and-bazzite), not yet tried on a real Deck |
 | Windows 10 and 11 | New. The launcher is tested on Windows; playing has only been tested through Proton |
 | Mac | Untested; would need CrossOver |
 
@@ -43,6 +44,31 @@ its own Steam copy of the game.
    **Install mod**.
 
    ![The Install mod button](docs/install.png)
+
+### Steam Deck and Bazzite
+
+This installs the launcher and adds **FFVI Co-op** to your Steam library, so it opens from Game Mode too.
+
+1. In Steam, start FINAL FANTASY VI once and close it again.
+2. Switch to Desktop Mode, make sure Steam is running, open **Konsole** (or another terminal) and enter:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Arynem/ffvi-coop/main/install-steam.sh | bash
+   ```
+
+3. Open **FFVI Co-op** from your Steam library and press **Install mod**.
+
+- To update, enter the same line again, then press **Update mod** in the launcher.
+- The launcher is a page in a web browser. If you have none, the script offers to install Firefox.
+- In Game Mode, the launcher and all players' windows share the screen on a small desktop of their own, so split screen
+  works there too. This needs KDE's window manager, which SteamOS and Bazzite's KDE version have. Without it, only one
+  window shows at a time, so use Desktop Mode for split screen.
+- To click in the launcher in Game Mode, use the touchscreen, or choose a controller layout with a mouse.
+- To take the launcher away again, first press **Remove mod** in it, then enter:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Arynem/ffvi-coop/main/install-steam.sh | bash -s -- --remove
+   ```
 
 ## Play on one computer
 
