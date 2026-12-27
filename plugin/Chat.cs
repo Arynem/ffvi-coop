@@ -125,12 +125,12 @@ class Chat {
         static IEnumerable<System.Reflection.MethodBase> TargetMethods() =>
             new[] { typeof(InputSystemManager), typeof(InputListener), typeof(Il2CppSystem.Input.KeyConfig.KeyConfig) }
                 .SelectMany(t => AccessTools.GetDeclaredMethods(t)).Where(m => m.ReturnType == typeof(bool) && Names.Contains(m.Name));
-        static bool Prefix(ref bool __result) { if (!Quiet) return true; __result = false; return false; }
+        static bool Prefix(ref bool __result) { if (!Quiet && !Party.Deaf) return true; __result = false; return false; }
     }
 
     [HarmonyPatch(typeof(InputSystemManager), nameof(InputSystemManager.GetAxisValue))]
     static class Stick {
-        static bool Prefix(ref float __result) { if (!Quiet) return true; __result = 0; return false; }
+        static bool Prefix(ref float __result) { if (!Quiet && !Party.Deaf) return true; __result = 0; return false; }
     }
 
 #if DEBUG_HOOKS

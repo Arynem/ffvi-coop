@@ -4,11 +4,15 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using HarmonyLib;
 using Last.Data.User;
+using Last.Defaine;
 using Last.Interpreter;
 using Last.Management;
 using Last.Map;
+using Last.UI;
 using Last.UI.KeyInput;
 using UnityEngine;
 using ResultCode = Il2CppSystems.Files.FileOperationUtility.ResultCode;
@@ -22,23 +26,23 @@ class Party {
     enum Step { Need, Opening, List, Confirm, Entering, Playing, Leaving }
 
     const byte All = 255;
-    const int Chunk = 50000, MaxSave = 16 << 20, NoSlot = -1;
+    const int Chunk = 50000, MaxSave = 16 << 20, NoSlot = -1, AtHost = -2;
     readonly Net net;
     readonly Progress progress;
     readonly bool host;
     readonly Dictionary<byte, string> names = new();
     readonly Dictionary<byte, (Op op, int slot, byte[] data, int have)> incoming = new();
     // host
-    readonly HashSet<byte> asking = new();
+    readonly HashSet<byte> asking = new(), respawning = new(); // the second had a game over, and starts again where the host is
     readonly Dictionary<string, byte[]> latest = new(); // each guest's most recent state, by name
     int slot = NoSlot, knownLoads;
     float slotSince = -100;
     // guest
     Step step = Step.Need;
     byte[] start;
-    bool leave, owesSave;
+    bool leave, owesSave, respawn;
     int saveSlot = NoSlot;
-    float nextAsk, nextKeep, stepSince, nextLook;
+    float nextAsk, nextKeep, stepSince, nextLook, nextOver, fell;
     TitleWindowController title;
 
     static int savedSlot = NoSlot, loadedSlot = NoSlot;
@@ -49,18 +53,21 @@ class Party {
 
     public string Describe() => host ? $"host slot={slot} latest={string.Join(",", latest.Keys)}" : $"guest step={step} start={start?.Length}";
     public bool Loading => !host && (step != Step.Playing || progress.Elsewhere);
+    /// While the mod works the menus for a guest, their keys must not choose another save there.
+    internal static bool Deaf => self != null && (self.Loading && !self.SkipLogos || self.fell > 0);
     /// The logos before the title screen can be skipped with a button.
     public bool SkipLogos => !host && step == Step.Need && title == null;
     public string Cover => !Loading ? null : net.Status != "connected" ? "Connecting to the host" : start == null ? "Waiting for the host to be walking around" : "Joining the host's game";
-    public string Toast => Time.unscaledTime - refused < 5 ? "Only the host can save. Your place and gear are kept with the host's save." : null;
+    public string Toast => Time.unscaledTime - refused < 5 ? "Only the host can save and load. Your place and gear are kept with the host's save." : null;
 
-    public void Disconnected() { names.Clear(); incoming.Clear(); asking.Clear(); nextAsk = 0; }
+    public void Disconnected() { names.Clear(); incoming.Clear(); asking.Clear(); respawning.Clear(); nextAsk = 0; }
 
     public void Handle(Msg m) {
         switch (m.Kind) {
             case Kind.Joined: names[m.Id] = m.Text; break;
-            case Kind.Left: names.Remove(m.Id); incoming.Remove(m.Id); asking.Remove(m.Id); break;
+            case Kind.Left: names.Remove(m.Id); incoming.Remove(m.Id); asking.Remove(m.Id); respawning.Remove(m.Id); break;
             case Kind.HostLoaded when !host:
+                respawn = false;
                 // What we were given belongs to the game before. If we're entering that one already, we leave it again right after.
                 if (step is Step.Need or Step.Leaving) { start = null; nextAsk = 0; } else leave = true;
                 break;
@@ -80,7 +87,7 @@ class Party {
         if (offset + n < part.data.Length) return;
         incoming.Remove(from);
         if (host) {
-            if (op == Op.Ask) asking.Add(from);
+            if (op == Op.Ask) { asking.Add(from); if (at == AtHost) respawning.Add(from); else respawning.Remove(from); }
             if (op == Op.Keep && names.TryGetValue(from, out var name)) {
                 latest[name] = part.data;
                 if (at != NoSlot && at == slot) Store(slot, name, part.data);
@@ -134,10 +141,13 @@ class Party {
         foreach (var id in asking) {
             if (!names.TryGetValue(id, out var name)) continue;
             var data = latest.GetValueOrDefault(name) ?? Stored(slot, name);
-            Plugin.Out.LogInfo($"{name} starts from {(data == null ? "where the host is" : "their own place")}");
+            bool back = data != null && respawning.Contains(id);
+            Plugin.Out.LogInfo($"{name} starts from {(data == null ? "where the host is" : back ? "where the host is, with their own party" : "their own place")}");
+            if (back) data = Progress.LeadsSeveral ? null : MoveTo(data, mine ??= Capture());
             Send(id, Op.Start, NoSlot, data ?? (mine ??= Capture()));
         }
         asking.Clear();
+        respawning.Clear();
     }
 
     static string Folder(int slot) => Path.Combine(Saves.Players, "slot" + slot);
@@ -182,7 +192,7 @@ class Party {
         }
         switch (step) {
             case Step.Need:
-                if (start == null && net.Status == "connected" && now >= nextAsk) { nextAsk = now + 5; Send(All, Op.Ask, NoSlot, Array.Empty<byte>()); }
+                if (start == null && net.Status == "connected" && now >= nextAsk) { nextAsk = now + 5; Send(All, Op.Ask, respawn ? AtHost : NoSlot, Array.Empty<byte>()); }
                 if (start == null || title?.stateMachine == null || now - stepSince < 0.5f) return;
                 if (title.stateMachine.Current == TitleWindowController.State.None) {
                     // "Press any button": skipping past it leaves the game's own interface switched off.
@@ -216,20 +226,21 @@ class Party {
             case Step.Entering:
                 if (!progress.Free || !progress.On) return;
                 start = null;
-                owesSave = false;
+                owesSave = respawn = false;
                 nextKeep = now + 5;
                 knownLoads = Progress.Loads;
                 Go(Step.Playing);
                 break;
             case Step.Playing:
-                if (title != null && !progress.Free) { nextAsk = 0; start = null; progress.Elsewhere = false; Go(Step.Need); return; } // game over, or left through the menu
+                if (title != null && !progress.Free) { fell = 0; nextAsk = 0; start = null; progress.Elsewhere = false; Go(Step.Need); return; } // game over, or left through the menu
                 if (knownLoads != Progress.Loads && !progress.Elsewhere) {
                     // After a game over, or in the menu, the game offers saves that are not the host's.
                     Plugin.Out.LogInfo("that was not the host's game, joining again");
                     progress.Elsewhere = leave = true;
                     start = null;
                 }
-                if (!progress.Free) return;
+                if (!progress.Free) { AfterGameOver(now); return; }
+                fell = 0;
                 if (leave) {
                     leave = false;
                     Plugin.Out.LogInfo("the host loaded a save, joining again");
@@ -248,6 +259,17 @@ class Party {
                 Confirm(Prompt());
                 break;
         }
+    }
+
+    /// The game over screen offers saves to load, and none of them is the host's game. Going back to the title joins that again.
+    void AfterGameOver(float now) {
+        if (fell == 0 || now - fell < 2 || now < nextOver) return;
+        nextOver = now + 0.25f;
+        var over = Find<GameOverPopupController>();
+        if (over == null || !over.IsOpen || over.stateMachine == null) { fell = 0; return; }
+        progress.Elsewhere = respawn = true;
+        if (over.stateMachine.Current == GameOverPopupController.State.BackTitlePopup) over.commonPopup?.OnPositiveAction?.Invoke();
+        else if (over.stateMachine.Current != GameOverPopupController.State.End) { Plugin.Out.LogInfo("game over, joining the host again"); over.SetNextState(GameOverPopupController.State.BackTitlePopup); }
     }
 
     /// The game's own "return to title" question, which is the only thing that leaves cleanly.
@@ -270,15 +292,25 @@ class Party {
         var maps = SaveMapManager.Instance;
         maps.DelegateSetupParameters?.Invoke(false); // writes down where we are standing
         var user = UserDataManager.Instance();
+        return Pack(user.ToJSON(false), maps.ToJson(false), DataStorage.Instance.Serialize(), user.Config.ToJSON());
+    }
+
+    static byte[] Pack(params string[] parts) {
         var ms = new MemoryStream();
-        using (var w = new BinaryWriter(new GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest), Encoding.UTF8)) {
-            w.Write(user.ToJSON(false));
-            w.Write(maps.ToJson(false));
-            w.Write(DataStorage.Instance.Serialize());
-            w.Write(user.Config.ToJSON());
-        }
+        using (var w = new BinaryWriter(new GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest), Encoding.UTF8)) foreach (var p in parts) w.Write(p);
         return ms.ToArray();
     }
+
+    /// Who somebody is and what they have, put where somebody else is.
+    static byte[] MoveTo(byte[] who, byte[] where) {
+        try {
+            SaveSlotData a = Unpack(who), b = Unpack(where);
+            JsonNode user = JsonNode.Parse(a.UserData), there = JsonNode.Parse(b.UserData);
+            foreach (var key in new[] { "currentArea", "currentLocation", "ownedTransportationList" }) user[key] = there[key] is { } v ? JsonNode.Parse(v.ToJsonString(Plain)) : null;
+            return Pack(user.ToJsonString(Plain), b.MapData, b.DataStorage, a.ConfigData);
+        } catch (Exception e) { Plugin.Out.LogError("could not move a player to the host: " + e); return who; }
+    }
+    static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     static SaveSlotData Unpack(byte[] data) {
         using var r = new BinaryReader(new GZipStream(new MemoryStream(data), CompressionMode.Decompress), Encoding.UTF8);
@@ -308,6 +340,23 @@ class Party {
         }
         static void Postfix(int slotId, ResultCode __result) {
             if (Plugin.Cfg.Host && __result == ResultCode.Success) savedSlot = slotId;
+        }
+    }
+
+    [HarmonyPatch(typeof(GameOverPopupController), nameof(GameOverPopupController.Open))]
+    static class Fell { static void Postfix() { if (Plugin.Cfg.Guest && self != null) self.fell = Time.unscaledTime; } }
+
+    static bool HostOnly(MenuCommandId id) => Plugin.Cfg.Guest && id is (MenuCommandId.Save or MenuCommandId.Load or MenuCommandId.Interruption);
+
+    [HarmonyPatch(typeof(CommandMenuContentView), nameof(CommandMenuContentView.SetEnable))]
+    static class Grey { static void Prefix(CommandMenuContentView __instance, ref bool isEnable) { if (__instance.Data is { } d && HostOnly(d.Id)) isEnable = false; } }
+
+    [HarmonyPatch(typeof(MainMenuController), nameof(MainMenuController.OnCommandMenuKeyAction))]
+    static class Choose {
+        static bool Prefix(MenuCommandId id) {
+            if (!HostOnly(id)) return true;
+            refused = Time.unscaledTime;
+            return false;
         }
     }
 

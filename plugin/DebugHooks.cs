@@ -63,6 +63,9 @@ class DebugHooks {
     string Run(string[] a) {
         switch (a[0]) {
             case "chat": return coop.Chat.Test(a);
+            case "cmds": return string.Join(" ", Resources.FindObjectsOfTypeAll(Il2CppInterop.Runtime.Il2CppType.Of<Last.UI.CommandMenuContentView>()).Select(o => o.Cast<Last.UI.CommandMenuContentView>()).Where(v => v.Data != null && v.gameObject.activeInHierarchy).Select(v => $"{v.Data.Id}={(v.IsEnable ? "on" : "off")}")) + $" open={Last.UI.MenuManager.instance?.IsOpen}";
+            case "pic": ScreenCapture.CaptureScreenshot(a[1]); return "ok";
+            case "over": { var o = Party.Find<Last.UI.KeyInput.GameOverPopupController>(); return o == null ? "none" : $"open={o.IsOpen} state={o.stateMachine?.Current}"; }
             case "typed": new System.Threading.Thread(() => { foreach (var k in a.Skip(1)) { byte v = byte.Parse(k.TrimStart('+')); bool shift = k[0] == '+'; if (shift) keybd_event(16, 42, 0, 0); keybd_event(v, (byte)MapVirtualKeyW(v, 0), 0, 0); System.Threading.Thread.Sleep(45); keybd_event(v, (byte)MapVirtualKeyW(v, 0), 2, 0); if (shift) keybd_event(16, 42, 2, 0); System.Threading.Thread.Sleep(30); } }).Start(); return "ok";
             case "slots": return string.Join("\n", SaveSlotManager.Instance().SaveSlotDataList.ToArray().Where(s => s != null && s.IsSuccess).Select(s => $"slot {s.Id} {s.CurrentArea} {s.CurrentLocation} {s.TimeStamp}"));
             case "load": {

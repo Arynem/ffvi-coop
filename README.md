@@ -169,8 +169,10 @@ Online play has been tested between two copies on one computer, not yet between 
 ## Saves
 
 - Co-op starts from a **copy** of your saves. Your solo saves are never changed.
-- **Only the host saves.** Each guest's place and gear is kept with that save under their name, so use
-  the same name every time. New players start where the host is.
+- **Only the host saves and loads.** For everyone else, Quick Save, Save and Load are greyed out in the menu.
+- Each guest's place and gear is kept with the host's save under their name, so use the same name every time.
+  New players start where the host is.
+- A guest who gets a game over comes back where the host is, with their own party and gear.
 - What guests do counts too: doors they open, story they play and chests they find are in the host's next save.
 - Anything after the host's last save is lost when the host quits.
 - If the host loads another save, everyone moves to it.
