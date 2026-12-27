@@ -44,7 +44,8 @@ class Party {
     static int savedSlot = NoSlot, loadedSlot = NoSlot;
     static float refused = -100;
 
-    public Party(Net n, Progress p, bool isHost) { net = n; progress = p; host = isHost; }
+    public Party(Net n, Progress p, bool isHost) { self = this; net = n; progress = p; host = isHost; }
+    static Party self;
 
     public string Describe() => host ? $"host slot={slot} latest={string.Join(",", latest.Keys)}" : $"guest step={step} start={start?.Length}";
     public bool Loading => !host && (step != Step.Playing || progress.Elsewhere);
@@ -59,7 +60,10 @@ class Party {
         switch (m.Kind) {
             case Kind.Joined: names[m.Id] = m.Text; break;
             case Kind.Left: names.Remove(m.Id); incoming.Remove(m.Id); asking.Remove(m.Id); break;
-            case Kind.HostLoaded when !host && step != Step.Need: leave = true; start = null; break;
+            case Kind.HostLoaded when !host:
+                // What we were given belongs to the game before. If we're entering that one already, we leave it again right after.
+                if (step is Step.Need or Step.Leaving) { start = null; nextAsk = 0; } else leave = true;
+                break;
             case Kind.Got: Receive(m.Id, m.Data); break;
         }
     }
@@ -212,7 +216,7 @@ class Party {
             case Step.Entering:
                 if (!progress.Free || !progress.On) return;
                 start = null;
-                leave = owesSave = false;
+                owesSave = false;
                 nextKeep = now + 5;
                 knownLoads = Progress.Loads;
                 Go(Step.Playing);
@@ -295,6 +299,7 @@ class Party {
     [HarmonyPatch(typeof(SaveSlotManager), nameof(SaveSlotManager.Save), typeof(int), typeof(Il2CppSystem.Action<bool>), typeof(bool))]
     static class Save {
         static bool Prefix(ref ResultCode __result, Il2CppSystem.Action<bool> callback) {
+            if (Plugin.Cfg.Host) try { self?.progress.CatchUp(); } catch (Exception e) { Plugin.Out.LogError("could not catch up before saving: " + e); }
             if (!Plugin.Cfg.Guest) return true;
             refused = Time.unscaledTime;
             __result = ResultCode.Success; // anything else makes the game show an error

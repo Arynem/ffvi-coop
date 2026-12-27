@@ -58,6 +58,8 @@ class Progress {
     public static bool LeadsSeveral => Flag(SwitchParties) && UserDataManager.Instance() is { } u && Enumerable.Range(0, 3).Count(slot => InSlot(u, slot).Count > 0) > 1;
     /// Told what we sent about a character.
     public Action<int, string> Shared;
+    /// Takes over what others did with their characters.
+    public Action Characters;
     public string Describe() => $"phase={phase} loads={loads} free={freeSince >= 0} story={Story} pending={pending.Count} agreed={agreed.Count} last={lastSent}";
     string lastSent = "";
 
@@ -154,6 +156,20 @@ class Progress {
                 Passes++;
                 break;
         }
+    }
+
+    /// Before the host saves from the menu: what the others did meanwhile belongs in that save, not in the next.
+    public void CatchUp() {
+        if (!On || !Free && !Bosses.InMenu || Story || Bosses.InBattle) return;
+        // The end of the old world also moves the host, which has to wait until the menu is closed.
+        if (!Flag(WorldEnded) && pending.Any(m => m.Entries.Any(e => e.Cat == Scenario && e.Idx == WorldEnded && e.Val != 0))) return;
+        if (pending.Count > 0) {
+            Share(Changes(Read()));
+            Apply(Take(), null);
+            Agree(Read());
+            Plugin.Out.LogInfo("took over what the others did before saving");
+        }
+        Characters?.Invoke();
     }
 
     void Say(string s) { toast = s; toastUntil = Time.unscaledTime + 6; Plugin.Out.LogInfo(s); }
@@ -321,7 +337,7 @@ class Progress {
                         joined |= e.Val == 2 && !had;
                         break;
                     case Lineup: if (e.Idx is >= 0 and < 4) { lineup[e.Idx] = e.Val; gotLineup = true; } break;
-                    case Airship: if (e.Val != 0) Park(e.Idx, e.Val, field.mapHandle?.TryCast<FieldController>()); break;
+                    case Airship: if (e.Val != 0) Park(e.Idx, e.Val, field?.mapHandle?.TryCast<FieldController>()); break;
                 }
             } catch (Exception x) { Plugin.Out.LogError($"could not apply {e}: {x}"); }
         }
@@ -330,7 +346,7 @@ class Progress {
         if (Roster.Separate) party = ended && Regroup(Owned().Where(c => c.IsEnableCorps).Take(4).Select(c => c.Id * 10 + (int)CorpsId.Front).ToArray(), true, true);
         else if (gotLineup || party) party = Regroup(gotLineup ? lineup : null, joined, ended);
         if (chests) OpenChests();
-        if (party) field.mapHandle?.TryCast<FieldController>()?.ChangeAssetOfPlayer(false);
+        if (party) field?.mapHandle?.TryCast<FieldController>()?.ChangeAssetOfPlayer(false);
         if (ended) FollowToNewWorld(field);
         if (changes.Count > 0) lastSent = "got " + string.Join(" ", changes.Take(12).Select(e => $"{e.Cat}:{e.Idx}={e.Val}"));
     }

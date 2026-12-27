@@ -309,6 +309,11 @@ class DebugHooks {
             }
             case "conds": return string.Join(" ", Last.Battle.BattlePlugManager.Instance().GetPlayerUnits().Select(u => $"{u.GetOwnedCharacterData()?.Name}={u.BattleUnitDataInfo.Parameter.CurrentHP}/{u.BattleUnitDataInfo.Parameter.ConfirmedMaxHp()}[{string.Join(",", u.BattleUnitDataInfo.Parameter.CurrentConditionList.ToArray().Select(c => $"{c.Id}:{(Last.Defaine.ConditionType)c.ConditionType}"))}]"));
             case "addcond": Last.Battle.BattlePlugManager.Instance().BattleConditionController.InterruptAddCondition(Last.Battle.BattlePlugManager.Instance().GetPlayerUnits()[int.Parse(a[1])], (Last.Defaine.ConditionType)int.Parse(a[2])); return "ok";
+            case "wear": { // takes everything off this character, or the best there is with a[2]=1, as the menu does
+                var w = new OwnedCharacterClient(); if (a[2] == "1") w.SetStrongestEquip(int.Parse(a[1])); else w.RemoveEquipOfTargetSlot(int.Parse(a[1]), (Last.Defaine.EquipSlotType)(a[2] == "0" ? 4 : int.Parse(a[2]))); return "ok";
+            }
+            case "member": new OwnedCharacterClient().SetEnableCorps(int.Parse(a[1]), a[2] == "1"); return "ok";
+            case "exp": return string.Join(" ", UserDataManager.Instance().OwnedCharacterList.ToArray().Where(c => c.IsEnableCorps).Select(c => $"{c.Id}={c.CurrentExp}"));
             case "roster": return coop.Roster.Test(a, coop.Controller);
             case "keys": { var o = ""; foreach (var kv in Il2CppSystem.Input.InputDeviceUtility.keyboardDefaultKey) o += $"{kv.Key}={kv.Value} "; o += "| "; foreach (var kv in Il2CppSystem.Input.InputDeviceUtility.XboxDefaultKey) o += $"{kv.Key}={kv.Value} "; return o; }
             default: return "unknown";

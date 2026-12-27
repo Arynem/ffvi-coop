@@ -371,7 +371,7 @@ class Bosses {
         Held = null;
     }
 
-    static bool InMenu => Roster.Open || MenuManager.instance is { } m && m != null && m.IsOpen || ShopUIManager.instance is { } s && s != null && s.IsOpen
+    internal static bool InMenu => Roster.Open || MenuManager.instance is { } m && m != null && m.IsOpen || ShopUIManager.instance is { } s && s != null && s.IsOpen
         || GpsMenuUIManager.instance is { } g && g != null && g.IsOpen;
 
     /// True while a battle is about to start, so the player has to stand still.

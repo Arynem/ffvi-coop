@@ -34,6 +34,8 @@ class Roster {
     byte me;
     int asked, answered;        // numbers of our last claim and of the last one the host has dealt with
     float askedAt;
+    bool leaving;               // the host loaded a save, so this game is over for us
+    bool asking;                // about the party as it is now, and the answer hasn't been followed yet
     bool told;                  // the host knows our party
     HashSet<int> settled;       // the party we last agreed on; anything else means the game changed it
     int knownLoads = -1;
@@ -53,7 +55,7 @@ class Roster {
     readonly Dictionary<int, string> arrived = new();  // not taken over yet
     int turn, sent, taken, passed;
 
-    public Roster(Net n, Progress p, Settings c) { net = n; progress = p; host = c.Host; p.Shared = (id, text) => { known[id] = text; arrived.Remove(id); }; if (host) Separate = c.Separate; }
+    public Roster(Net n, Progress p, Settings c) { net = n; progress = p; host = c.Host; p.Shared = (id, text) => { known[id] = text; arrived.Remove(id); }; p.Characters = CatchUp; if (host) Separate = c.Separate; }
 
     public string Toast => Time.unscaledTime < toastUntil ? toast : null;
     void Say(string s) { if (toast != s) Plugin.Out.LogInfo(s); toast = s; toastUntil = Time.unscaledTime + 5; }
@@ -83,7 +85,7 @@ class Roster {
                 names.Remove(m.Id);
                 if (host && here.Remove(m.Id)) { parties.Remove(m.Id); done.Remove(m.Id); foreach (var p in here) Fill(p, 1); changed = true; }
                 break;
-            case Kind.HostLoaded: parties.Clear(); arrived.Clear(); told = false; break;
+            case Kind.HostLoaded: parties.Clear(); arrived.Clear(); told = false; leaving = !host; break;
             case Kind.SnapshotEnd when knownLoads == Progress.Loads && settled != null:
                 // Only the connection was gone, so our own party is ahead of what the others know about it.
                 foreach (var id in settled) if (arrived.Remove(id, out var old)) known[id] = old;
@@ -100,7 +102,7 @@ class Roster {
             if (!host) return;
             int number = r.ReadInt32();
             bool first = r.ReadBoolean();
-            if (told) Decide(from, number, first, Ids()); else early.Add((from, number, first, Ids()));
+            if (told && knownLoads == Progress.Loads) Decide(from, number, first, Ids()); else early.Add((from, number, first, Ids()));
         } else if (!host) {
             var got = new Dictionary<byte, List<int>>();
             for (int n = r.ReadByte(); n > 0; n--) {
@@ -127,6 +129,7 @@ class Roster {
     void Ask(List<int> ids) {
         foreach (var id in Of(me)) Send(id); // before anybody else can have them
         asked++;
+        asking = true;
         askedAt = Time.unscaledTime;
         bool first = !told;
         told = true;
@@ -142,10 +145,11 @@ class Roster {
     void Decide(byte from, int number, bool first, List<int> ids) {
         here.Add(from);
         done[from] = number;
+        Plugin.Out.LogInfo($"{Name(from)} would walk with [{string.Join(",", ids)}]{(first ? " for a start" : "")}");
         var got = ids.Distinct().Where(c => available.Contains(c) && (With(c) ?? from) == from).Take(Full).ToList();
         if (first || got.Count > 0) parties[from] = got;
-        // Newcomers get a fair share, out of those who walk with nobody if possible.
-        if (Of(from).Count == 0) Fill(from, first ? Math.Clamp(available.Count / here.Count, 1, Full) : 1);
+        // Newcomers who can't have the party they come with get a fair share, out of those who walk with nobody if possible.
+        if (Of(from).Count == 0 || first && got.Count < ids.Count) Fill(from, first ? Math.Clamp(available.Count / here.Count, 1, Full) : 1);
         foreach (var p in here) Fill(p, 1);
         changed = true;
         if (from == me) answered = number;
@@ -169,11 +173,12 @@ class Roster {
     /// The story gave us somebody, or took them away.
     void SetAvailable(int id, bool on) {
         if (!(on ? available.Add(id) : available.Remove(id))) return;
+        if (told) Plugin.Out.LogInfo($"{NameOf(id)} {(on ? "is there to play" : "has left")}");
         changed = true;
         if (!on) {
             if (With(id) is byte who) { before[id] = who; Of(who).Remove(id); }
             foreach (var p in here) Fill(p, 1);
-        } else if (here.Count > 1) {
+        } else if (here.Count > 1 || before.ContainsKey(id)) {
             // Whoever has nobody comes first, then whoever had them before, then the smallest party.
             var to = here.Where(p => Of(p).Count < Full).OrderBy(p => Of(p).Count == 0 ? 0 : 1).ThenBy(p => before.TryGetValue(id, out var b) && b == p ? 0 : 1).ThenBy(p => Of(p).Count).ToList();
             if (to.Count > 0) { Fill(to[0], 0); Of(to[0]).Add(id); }
@@ -201,11 +206,12 @@ class Roster {
         if (!Separate || !progress.On || !progress.Free) { if (open) Close(); return; }
         if (knownLoads != Progress.Loads) {
             knownLoads = Progress.Loads;
-            told = false;
+            told = leaving = false;
             settled = null;
             known.Clear();
-            if (host) { parties.Clear(); here.Clear(); done.Clear(); before.Clear(); available.Clear(); arrived.Clear(); early.Clear(); }
+            if (host) { parties.Clear(); here.Clear(); done.Clear(); before.Clear(); available.Clear(); arrived.Clear(); }
         }
+        if (leaving) return;
         // Right after items were exchanged, so that everyone has what a character wears.
         if (passed == progress.Passes || progress.Behind) return;
         passed = progress.Passes;
@@ -222,18 +228,21 @@ class Roster {
 
     void Follow(FieldPlayerController field) {
         var enabled = Enabled();
-        var walking = Walking().Where(c => enabled.Contains(c.CharacterId)).ToList();
+        var everyone = Walking();
+        var walking = everyone.Where(c => enabled.Contains(c.CharacterId)).ToList();
         var ids = walking.Select(c => c.CharacterId).ToList();
-        if (!told || settled != null && asked == answered && !settled.SetEquals(ids)) { Ask(ids); if (!host) return; }
+        if (everyone.Count == 0) return; // a save is still being taken over
+        if (!told || !asking && settled != null && !settled.SetEquals(ids)) Ask(ids);
         if (asked != answered) {
-            if (Time.unscaledTime - askedAt > 4) { told = false; asked = answered; } // lost with a connection
+            if (Time.unscaledTime - askedAt > 4) told = false; // lost with a connection
             return;
         }
+        asking = false;
         var want = Of(me).Where(enabled.Contains).ToList();
         if (Of(me).Count == 0) want = parties.OrderBy(p => p.Key).SelectMany(p => p.Value).Concat(enabled.OrderBy(c => c)).Where(enabled.Contains).Distinct().Take(Full).ToList();
         if (want.Count == 0) return; // we'll hear about them in a moment
         if (settled == null) Say("Press LT, or P on the keyboard, to change your party");
-        if (want.ToHashSet().SetEquals(ids)) { settled = want.ToHashSet(); return; }
+        if (walking.Count == everyone.Count && want.ToHashSet().SetEquals(ids)) { settled = want.ToHashSet(); return; }
         // Keep everyone's place and row.
         var party = walking.Where(c => want.Contains(c.CharacterId)).Select(c => c.CharacterId * 10 + (int)c.Id).ToList();
         party.AddRange(want.Where(c => !ids.Contains(c)).Select(c => c * 10 + (int)CorpsId.Front));
@@ -297,6 +306,12 @@ class Roster {
             taken++;
         }
         known[id] = Text(id);
+    }
+
+    void CatchUp() {
+        if (!Separate) return;
+        var ours = InAnyParty();
+        foreach (var id in arrived.Keys.ToList()) if (With(id) == me || !ours.Contains(id)) Take(id);
     }
 
     static string NameOf(int id) => Owned().FirstOrDefault(c => c.Id == id)?.Name ?? "Somebody";
