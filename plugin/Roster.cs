@@ -142,6 +142,9 @@ class Roster {
 
     // ---- host ----
 
+    /// Those who only ever fight in the defense of Terra. Mog himself is not one of them.
+    static bool Moogle(int id) => id is >= 6 and <= 15;
+
     void Decide(byte from, int number, bool first, List<int> ids) {
         here.Add(from);
         done[from] = number;
@@ -172,7 +175,7 @@ class Roster {
 
     /// The story gave us somebody, or took them away.
     void SetAvailable(int id, bool on) {
-        if (id is >= 6 and <= 15) return; // moogles, who only ever fight in the defense of Terra
+        if (Moogle(id)) return;
         if (!(on ? available.Add(id) : available.Remove(id))) return;
         if (told) Plugin.Out.LogInfo($"{NameOf(id)} {(on ? "is there to play" : "has left")}");
         changed = true;
@@ -358,7 +361,7 @@ class Roster {
         if ((p & Press.Choose) != 0 && asked == answered) Choose(list[cursor].Id);
     }
 
-    static List<OwnedCharacterData> Rows() => Owned().Where(c => c.IsEnableCorps).ToList();
+    static List<OwnedCharacterData> Rows() => Owned().Where(c => c.IsEnableCorps && !Moogle(c.Id)).ToList();
 
     void Choose(int id) {
         var mine = Of(me);
